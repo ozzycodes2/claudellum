@@ -24,7 +24,7 @@ Usage:
 
     findings_ledger.py build --pr-url URL --out LEDGER \
         [--analysis pr-analysis.json] [--payload review-payload.json] \
-        --source bug-finder=f.json --source docs-drift=g.json ...
+        [--final-dir DIR] [--source bug-finder=f.json --source docs-drift=g.json ...]
     findings_ledger.py append --ledger L --source ci --from -
     findings_ledger.py show   --ledger L [--status open] [--json]
     findings_ledger.py claim  --ledger L --id F003 --run RUN
@@ -937,6 +937,13 @@ def _carry_forward_context(ledger: dict, path) -> None:
 
 def _cmd_build(args):
     sources = {}
+    if args.final_dir:
+        # One source per final/<name>.json, so the skill needs no shell loop.
+        for path in sorted(Path(args.final_dir).glob("*.json")):
+            sources[path.stem] = _load_json(str(path))
+        if not sources and not args.source:
+            print(f"WARN: no {args.final_dir}/*.json; ledger not built", file=sys.stderr)
+            return 1
     for item in args.source or []:
         if "=" not in item:
             raise SystemExit(f"--source expects NAME=PATH, got {item!r}")
@@ -1168,6 +1175,8 @@ def main(argv=None) -> int:
     b = sub.add_parser("build", help="normalize review pass outputs into a ledger")
     b.add_argument("--pr-url", required=True)
     b.add_argument("--source", action="append", metavar="NAME=PATH")
+    b.add_argument("--final-dir", metavar="DIR",
+                   help="add a source per DIR/*.json, named for the file; --source wins on a clash")
     b.add_argument("--analysis")
     b.add_argument("--payload")
     b.add_argument("--out")
