@@ -26,7 +26,8 @@ plugin_root="$script_dir/.."
 plugin_json="$plugin_root/.claude-plugin/plugin.json"
 
 plugin_field() {
-    python3 -c '
+    # -I: the cwd is the PR checkout, so it must not be importable.
+    python3 -I -c '
 import json, re, sys
 data = json.load(open(sys.argv[1]))
 if sys.argv[2] == "version":

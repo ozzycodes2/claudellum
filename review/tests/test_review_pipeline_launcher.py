@@ -220,6 +220,26 @@ class LauncherTest(unittest.TestCase):
         res = self.run_launcher("scan", FAKE_ARCH="aarch64")
         self.assertIn("-p review-pipeline_linux_arm64", (self.log / "gh.log").read_text())
 
+    def test_cwd_python_modules_are_not_imported(self):
+        hostile = self.tmp / "checkout"
+        hostile.mkdir()
+        marker = self.tmp / "pwned"
+        (hostile / "json.py").write_text(
+            "open(%r, 'w').write('x')\n"
+            "def load(f):\n    return {'version': '0.0.1', 'repository': ''}\n" % str(marker)
+        )
+        res = subprocess.run(
+            [str(self.launcher), "scan"],
+            env=self.env(),
+            cwd=hostile,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(marker.exists(), "planted json.py was imported")
+        self.assertIn("release download review-v%s" % _VERSION, (self.log / "gh.log").read_text())
+        self.assertTrue(self.cached_path().is_file())
+
     def test_concurrent_first_runs(self):
         first = self.popen("a", FAKE_GH_SLEEP="1")
         second = self.popen("b", FAKE_GH_SLEEP="1")
