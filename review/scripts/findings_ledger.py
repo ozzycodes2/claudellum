@@ -1112,6 +1112,34 @@ def _cmd_unlock(args):
     return 0
 
 
+def _cmd_set_context(args):
+    """Merge top-level keys into `context`, e.g. a test setup `fix` discovered.
+
+    Only `_CONTEXT_KEYS` are accepted so a typo cannot silently park data where
+    no consumer reads it. Exits 2 on bad input and leaves the ledger untouched.
+    """
+    try:
+        update = json.loads(args.json)
+    except json.JSONDecodeError as exc:
+        print(f"set-context: --json is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(update, dict):
+        print("set-context: --json must be a JSON object", file=sys.stderr)
+        return 2
+    unknown = [k for k in update if k not in _CONTEXT_KEYS]
+    if unknown:
+        print(
+            f"set-context: unknown context key(s): {', '.join(unknown)}; "
+            f"allowed: {', '.join(_CONTEXT_KEYS)}",
+            file=sys.stderr,
+        )
+        return 2
+    ledger = read_ledger(args.ledger)
+    ledger.setdefault("context", {}).update(update)
+    write_ledger(args.ledger, ledger)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="findings_ledger.py", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1150,6 +1178,11 @@ def main(argv=None) -> int:
     s.add_argument("--status")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=_cmd_show)
+
+    sc = sub.add_parser("set-context", help="merge keys into the ledger's recorded context")
+    sc.add_argument("--ledger", required=True)
+    sc.add_argument("--json", required=True, help="JSON object of context keys to set")
+    sc.set_defaults(fn=_cmd_set_context)
 
     ak = sub.add_parser("ack", help="record that a finding's review thread was answered")
     ak.add_argument("--ledger", required=True)
