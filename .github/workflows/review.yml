@@ -10,6 +10,7 @@ on:
       - main
     paths:
       - "review/.claude-plugin/plugin.json"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,7 +33,9 @@ jobs:
         run: python3 -m unittest discover -s review/tests
 
   release:
-    if: github.event_name == 'push'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -96,6 +99,7 @@ jobs:
         if: steps.existing.outputs.exists == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           gh release create "review-v$VERSION" dist/* \
-            --title "review $VERSION" --notes ""
+            --target "$TARGET_SHA" --title "review $VERSION" --notes ""

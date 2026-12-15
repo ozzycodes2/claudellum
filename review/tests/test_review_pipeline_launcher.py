@@ -2,8 +2,8 @@
 
 Each test builds a throwaway plugin layout (launcher copied into scripts/,
 a plugin.json, an empty pipeline/ dir) and runs the launcher with a PATH that
-holds fake `gh`, `go` and `uname` scripts ahead of the system utilities, so no
-network or toolchain is touched. The "binary" the launcher execs is a shell
+holds fake `gh`, `go` and `uname` scripts plus symlinks to only the real
+utilities the launcher needs, so no network or toolchain is touched. The "binary" the launcher execs is a shell
 script that prints its arguments. Run with:
 
     python3 -m unittest discover review/tests
@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,14 @@ _LAUNCHER = Path(__file__).resolve().parents[1] / "scripts" / "review-pipeline"
 _VERSION = "9.8.7"
 _ASSET = "review-pipeline_linux_amd64"
 _BINARY = "#!/bin/sh\necho \"fake-pipeline $*\"\n"
+
+# The only real tools the launcher and the fakes call. PATH holds just these
+# (as symlinks) plus the fake bin dir, so a `go` or `gh` installed on the
+# machine can never leak into a test.
+_REAL_TOOLS = (
+    "awk", "chmod", "cp", "dirname", "mkdir", "mktemp", "mv", "rm",
+    "sha256sum", "shasum", "sleep",
+)
 
 # `gh release download <tag> -R <repo> [--dir D] -p <asset> -p SHA256SUMS`:
 # copy the requested files out of $FAKE_RELEASE into D.
@@ -87,6 +96,13 @@ class LauncherTest(unittest.TestCase):
         self.release = self.tmp / "release"
         _write(self.bin / "gh", _FAKE_GH)
         _write(self.bin / "uname", _FAKE_UNAME)
+        self.tools = self.tmp / "tools"
+        self.tools.mkdir()
+        for tool in _REAL_TOOLS:
+            found = shutil.which(tool)
+            if found:
+                (self.tools / tool).symlink_to(found)
+        (self.tools / "python3").symlink_to(os.path.realpath(sys.executable))
         self.set_release(_BINARY)
 
     def set_release(self, binary, sums_hash=None):
@@ -100,7 +116,7 @@ class LauncherTest(unittest.TestCase):
 
     def env(self, **extra):
         env = {
-            "PATH": "%s:/usr/bin:/bin" % self.bin,
+            "PATH": "%s:%s" % (self.bin, self.tools),
             "HOME": str(self.tmp / "home"),
             "REVIEW_PIPELINE_CACHE": str(self.cache),
             "FAKE_LOG": str(self.log),
