@@ -39,8 +39,6 @@ each claim against the post-change code in ONE pass.
 
 - **PR URL** — full GitHub/Enterprise URL.
 - **OUTPUT_DIR** (optional) — defaults to a private `mktemp -d`.
-- **Analysis JSON** — `<OUTPUT_DIR>/pr-analysis-<PR_NUMBER>.json` from the
-  `analyze` skill, if present (gives changed files + languages).
 
 ## Output
 
@@ -163,8 +161,12 @@ Then write `docs-drift-<PR_NUMBER>.json`.
 
 ## mac-ui repos (Web Components)
 
-When `analyze` set `uses_mac_ui: true`, resolve docs live. Read
-`references/mac-ui-docs.md` for the fetch recipe.
+When the PR uses mac-ui, resolve docs live. It does if a `package.json` (root or
+workspace) lists `@vlognow/mac-ui` in `dependencies`, `devDependencies` or
+`peerDependencies`, or the diff imports from `@vlognow/mac-ui`. A diff that
+references `mac-*` custom elements counts too. The docs repo is
+`$MAC_UI_REF_REPO`, default `vlognow/mac-ui`. Read `references/mac-ui-docs.md`
+for the fetch recipe.
 
 ## Gotchas
 

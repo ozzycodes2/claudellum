@@ -44,12 +44,14 @@ finding names the refactoring that resolves it (Fowler, *Refactoring*;
 Kerievsky, *Refactoring to Patterns*), using the language's idiom where it
 diverges from the catalog's OO move.
 
-**mac-ui tailoring:** when a PR uses `mac-ui` Web Components, `docs-drift`
-fetches mac-ui's **live** authority docs at review time since the framework
-changes. It is off until you set two environment variables, e.g. in the `env`
-block of `~/.claude/settings.json`: `MAC_UI_PACKAGE` (the npm package,
-`@scope/mac-ui`) and `MAC_UI_REF_REPO` (the GitHub repo holding its docs,
-`owner/repo`).
+**mac-ui tailoring:** `docs-drift` fetches mac-ui's **live** authority docs at
+review time, since the framework changes, and checks the repo's docs against
+them. It does this when the PR uses mac-ui: a `package.json` (root or workspace)
+lists `@vlognow/mac-ui`, or the diff imports from it or references `mac-*`
+elements. The docs come from `vlognow/mac-ui`; set `MAC_UI_REF_REPO`
+(`owner/repo`), e.g. in the `env` block of `~/.claude/settings.json`, to use
+another repo. Auditing source against mac-ui's violation catalog is not
+covered.
 
 ## Fix the findings
 
