@@ -1,0 +1,4 @@
+#!/bin/sh
+# The binary is built from peerless/ into the evalbench image. Point
+# REVIEW_PIPELINE at another build, e.g. `make -C peerless build`.
+exec "${REVIEW_PIPELINE:-/usr/local/bin/review-pipeline}" "$@"
