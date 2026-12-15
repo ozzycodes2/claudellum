@@ -125,6 +125,10 @@ python3 "$LEDGER_PY" set-context --ledger "$LEDGER" --json \
     "build_system": {"commands": {"test": "<cmd>", "lint": "<cmd>"}}}'
 ```
 
+`set-context` replaces each top-level key it is given. A ledger may already hold
+a `build_system` with `type`, `files`, or `install`, so read `context.build_system`
+first and merge the discovered `commands` into it before recording.
+
 Then continue to the baseline.
 
 ```bash
