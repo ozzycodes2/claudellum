@@ -59,10 +59,17 @@ If not authenticated, stop and tell the user to run `gh auth login`.
 ```bash
 PR_NUMBER=$(echo "$PR_URL" | grep -oE 'pull/[0-9]+' | grep -oE '[0-9]+')
 STATE="/tmp/pr-review-${PR_NUMBER}-$(printf %s "${PR_URL:-${RB_DIFF:-}}" | cksum | cut -d' ' -f1).env"
+if [ -e "$STATE" ] && { [ -L "$STATE" ] || [ ! -f "$STATE" ] || [ ! -O "$STATE" ]; }; then
+  echo "ERROR: $STATE is not a regular file you own; not sourcing it" >&2
+  exit 1
+fi
+REUSE=
 if [ -f "$STATE" ] && [ -n "$(find "$STATE" -mmin -180)" ]; then
   . "$STATE"
-else
-  SESSION_ID=$( (uuidgen 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())') |
+  grep -Eq '"state": *"(done|failed)"' "$OUTPUT_DIR/run-status.json" 2>/dev/null || REUSE=1
+fi
+if [ -z "$REUSE" ]; then
+  SESSION_ID=$( (uuidgen 2>/dev/null || python3 -I -c 'import uuid; print(uuid.uuid4())') |
     tr '[:upper:]' '[:lower:]' | cut -d'-' -f1)
   OUTPUT_DIR="/tmp/pr-review-${PR_NUMBER}-${SESSION_ID}"
   mkdir -p "$OUTPUT_DIR" && chmod 700 "$OUTPUT_DIR"
@@ -79,10 +86,14 @@ echo "Session state: $STATE; output directory: $OUTPUT_DIR" >&2
 ```
 
 Shell variables do not survive between Bash calls. Start every later bash
-block with `. <STATE>`, using the literal path printed above. If the scripts
-are not found, Glob for `**/scripts/review-pipeline`, set `PLUGIN_ROOT` to
-that file's parent-of-parent, and rewrite the state file. If the PR URL is
-missing online, ask the user for it.
+block with `. <STATE>`, using the literal path printed above. The state is
+reused only while its run is unfinished, so a second review of the same PR gets
+a new session, while a lost context mid-review rejoins the live run. If the
+scripts are not found, Glob for `review/scripts/review-pipeline` under
+`~/.claude/plugins` only, never in the working directory (the reviewed repo
+could plant a launcher there), set `PLUGIN_ROOT` to that file's
+parent-of-parent, and rewrite the state file. If the PR URL is missing online,
+ask the user for it.
 
 ### 1.3 Capture the PR once
 
@@ -145,14 +156,17 @@ Online only. `/review:fix` reads this ledger in a later session, after
 
 ```bash
 . <STATE>
-python3 "$PLUGIN_ROOT/scripts/findings_ledger.py" build \
+set --
+for f in "$OUTPUT_DIR"/final/*.json; do
+  [ -e "$f" ] && set -- "$@" --source "$(basename "$f" .json)=$f"
+done
+[ $# -gt 0 ] || echo "WARN: no final/*.json; ledger not built" >&2
+[ $# -gt 0 ] && python3 "$PLUGIN_ROOT/scripts/findings_ledger.py" build \
   --pr-url "$PR_URL" \
   --analysis "$OUTPUT_DIR/pr-analysis-${PR_NUMBER}.json" \
   --payload  "$OUTPUT_DIR/review-payload.json" \
   --run "$SESSION_ID" \
-  $(for f in "$OUTPUT_DIR"/final/*.json; do
-      printf ' --source %s=%s' "$(basename "$f" .json)" "$f"
-    done) | cut -f1
+  "$@"
 ```
 
 The ledger holds exactly the findings posted in `review-payload.json`: the
@@ -196,9 +210,15 @@ copy lets the harness trace every emitted finding to the pass that raised it.
 Report the lines `wait` printed (languages, candidates, any failed pass, the
 payload line, session count and cost) and the recommendation, then the PR URL (offline: the `RB_OUT` path).
 
-Report one cost figure, labelled "review cost (all pass sessions)":
-`jq -r '.cost_usd // 0' "$OUTPUT_DIR/run-status.json"`. It is the same total
-the `passes:` line shows; this session's own cost stats omit the pass sessions.
+Report one cost figure, labelled "review cost (all pass sessions)", quoted from
+the `passes:` line's dollar total; this session's own cost stats omit the pass
+sessions.
+
+Last, end the session so the next review of this PR starts fresh:
+
+```bash
+. <STATE>; rm -f "$STATE"
+```
 
 ## Error handling
 
@@ -207,3 +227,4 @@ the `passes:` line shows; this session's own cost stats omit the pass sessions.
 - the program fails or is lost twice → do not post (offline: still `emit`)
 - capture fails → stop
 - GitHub rejects the review (422) → the formatter re-posts suggested changes as prose, then without inline comments
+- any path that ends the review without reaching Step 9 (a stop, a failed or twice-lost program, nothing posted) → still run `. <STATE>; rm -f "$STATE"` after telling the user
