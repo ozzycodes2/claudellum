@@ -120,12 +120,13 @@ outside every repository, so it survives compaction, `git clean`, and worktree
 switches — which is what makes `fix` resumable and lets a killed run pick up
 without double-committing.
 
-**It may contain source excerpts from the repository under review.** A security
-finding quotes the offending line, so the directory is created mode `700` and
-each file mode `600`. Secret *values* are never stored — a hardcoded-credential
-finding keeps a `sha256:` fingerprint, enough to tell two findings apart and not
-enough to use. Nothing is written to it that a reviewer could not already read in
-the diff.
+**It may contain source excerpts from the repository under review.** A finding
+quotes the offending line in its body or suggested change, and the ledger keeps
+the findings as the review posted them, so the directory is created mode `700`
+and each file mode `600`. Nothing redacts a credential a finding quotes: if the
+diff contains one, the ledger can too, exactly as the posted review does.
+Nothing is written to it that a reviewer could not already read in the diff or
+the posted review.
 
 ## Monitor a PR (post-open)
 
