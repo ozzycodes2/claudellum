@@ -72,11 +72,17 @@ Progress:
 ### Step 0: Parse arguments
 
 ```bash
-PR_URL="$1"
-OUTPUT_DIR="${2:-$(mktemp -d -t pr-review-XXXXXX)}"
+PR_URL="<PR_URL>"
+OUTPUT_DIR="<OUTPUT_DIR>"
+OUTPUT_DIR="${OUTPUT_DIR:-$(mktemp -d -t pr-review-XXXXXX)}"
 PR_NUMBER=$(echo "$PR_URL" | grep -oE 'pull/[0-9]+' | grep -oE '[0-9]+')
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
 ```
+
+Write the PR URL and output directory this skill was invoked with in place of
+`<PR_URL>` and `<OUTPUT_DIR>`; leave `<OUTPUT_DIR>` empty when none was given.
+A Bash call has no positional parameters, and Claude Code rewrites numbered
+`$` references in skill text when it loads the skill.
 
 ### Step 1: Inventory the docs surface
 

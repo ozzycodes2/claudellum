@@ -78,7 +78,7 @@ if [ -z "$REUSE" ]; then
     PLUGIN_ROOT="$(cd "${CLAUDE_SKILL_DIR:-.}/../.." 2>/dev/null && pwd)"
   printf 'SESSION_ID=%s\nOUTPUT_DIR=%s\nPR_NUMBER=%s\nPLUGIN_ROOT=%s\n' \
     "$SESSION_ID" "$OUTPUT_DIR" "$PR_NUMBER" "$PLUGIN_ROOT" > "$STATE"
-  echo 'pipe() { c="$1"; shift; "$PLUGIN_ROOT/scripts/review-pipeline" "$c" --out-dir "$OUTPUT_DIR" --pr "$PR_NUMBER" "$@"; }' >> "$STATE"
+  echo 'pipe() { "$PLUGIN_ROOT/scripts/review-pipeline" "$@" --out-dir "$OUTPUT_DIR" --pr "$PR_NUMBER"; }' >> "$STATE"
   . "$STATE"
 fi
 [ -x "$PLUGIN_ROOT/scripts/review-pipeline" ] || echo "WARN: plugin scripts not found" >&2

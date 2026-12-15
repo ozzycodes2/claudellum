@@ -50,11 +50,17 @@ if [ ! -f "$PLUGIN_ROOT/scripts/findings_ledger.py" ]; then
 fi
 LEDGER_PY="$PLUGIN_ROOT/scripts/findings_ledger.py"
 
-PR_NUMBER="${1:-$(gh pr view --json number -q .number)}"
+PR_NUMBER="<PR_NUMBER>"
+PR_NUMBER="${PR_NUMBER:-$(gh pr view --json number -q .number)}"
 LEDGER=$(python3 "$LEDGER_PY" path \
   --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)" --pr "$PR_NUMBER")
 RUN_ID="fix-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ```
+
+Write the PR number this skill was invoked with in place of `<PR_NUMBER>`, or
+leave it empty to use the current branch's PR. A Bash call has no positional
+parameters, and Claude Code rewrites numbered `$` references in skill text when
+it loads the skill.
 
 `LEDGER_PY` is a path, and `python3` stays at the call site. Folding the
 interpreter into the variable works in bash and silently breaks in zsh, which does

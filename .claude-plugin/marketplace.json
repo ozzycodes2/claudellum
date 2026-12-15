@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "review",
-      "version": "0.16.0",
+      "version": "0.16.1",
       "description": "PR review by a Go pipeline run as parallel headless Claude sessions — five lenses (contracts, logic, reliability, security, tests), a conventions pass and a docs-drift pass, reconciled by an Opus coordinator and a Sonnet judge, posted as one unified GitHub review (/review:review). The pipeline binary is downloaded from a release matching the plugin version, or built with Go. Plus docs-drift: detect documentation that has fallen out of sync with the code a PR changes. Plus fix: apply the findings in the working tree — refactor each code smell by the named Fowler/Kerievsky move in the language's own idiom, rewrite flagged docs and comments, regenerate stale artifacts, and defer anything needing a human design decision, one commit per finding and the test suite once per partition, then push the head branch once it is green and reply to and resolve the review comments it answered. Plus monitor-pr: continuously watch a PR for CI failures and review comments (drive with /loop), delegate the fixing to fix, push, and resolve or reply-acknowledge each comment once its fix ships. docs-drift fetches mac-ui's live docs for mac-ui Web Components changes.",
       "category": "development",
       "repository": "https://github.com/ozzycodes2/claude-market-private",
