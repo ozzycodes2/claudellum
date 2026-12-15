@@ -159,12 +159,13 @@ the record. It never merges or force-pushes — that stays with you.
 ```
 /review:review <PR_URL>
   │
-  ├─ capture the PR (diff, metadata)
+  ├─ scripts/review-pipeline init → session dir, capture the PR (diff, metadata)
   ├─ scripts/review-pipeline start → passes (parallel)
   │    lenses ×5 · conventions · docs-drift
   │    → coordinator (Opus) → judge (Sonnet)
   ├─ write the findings ledger
-  └─ post the unified review
+  ├─ post the unified review
+  └─ scripts/review-pipeline end → forget the session
 
 /review:fix [<PR>]            reads the ledger → routes → commits one per finding
                               → suite once per partition → green → pushes
@@ -173,6 +174,11 @@ the record. It never merges or force-pushes — that stays with you.
                               → pushes
                               → acknowledges what the push made visible
 ```
+
+Every shell step in the skill is one command with literal arguments, the
+values filled in from what `init` printed. A Claude Code session isolated in a
+worktree refuses compound commands, `$(…)`, pipes and redirection, so session
+setup, PR capture and teardown live in the binary rather than in shell.
 
 ## The pipeline binary
 
