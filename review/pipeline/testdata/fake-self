@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for the pipeline binary that start relaunches: records a finished run.
+sleep 0.2
+printf '{"state":"done","lines":["args: %s"]}' "$*" > "$FAKE_OUT/run-status.json"

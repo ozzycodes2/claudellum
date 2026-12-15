@@ -1,0 +1,5 @@
+- Walk every changed function in every changed file, small changes included; a file with a one-line change gets the same trace as the largest one.
+- Inventory changed entry points, control flow, defaults, and state transitions. Walk the success, error, cancellation, empty/null/missing, malformed-input, repeated-action, and alternate-mode paths. Trace pre-state, mutation order, returned or persisted state, and compare sibling cases of the same state machine.
+- Control flow: missing returns after cleanup or error handling, early exits that skip cleanup, unreachable code.
+- Trace changed values through calculations: signs, units, rounding, cardinality, time zones and boundaries, identity/source of truth, query scope, clear-versus-absent semantics, ordering, idempotency.
+- Compare each computed value with its use: a bound, limit, or flag computed and never applied; a guard that handles one case of several; a branch whose condition can never hold; parsing that breaks on quoting, escaping, or empty input.

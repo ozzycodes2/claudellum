@@ -1,0 +1,5 @@
+- For each changed behavior — a new branch, error path, mode, or public entry point — find the tests that exercise it. Report one no test reaches, naming the branch and the existing test file it belongs in. Only where the repository already tests that code; never ask for a test framework or suite the project lacks.
+- Read every added or changed test against the code it claims to test: does it call the production code or a mock or reimplementation of it; can its assertions fail when the behavior breaks; do its name and docstring match what it does; do its fixtures and mocked values match the config and data the code actually reads.
+- Check test wiring: a new test or target the runner never picks up, or one the default run picks up that needs hardware, network, or credentials it will not have; skipped or focused tests left in.
+- Check tests changed alongside behavior: an assertion loosened, deleted, or rewritten to match a regression rather than the intended behavior.
+- Report a concrete gap — the untested branch, the assertion that cannot fail — never a general request for more tests or a prescription of test style.
