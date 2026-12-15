@@ -38,5 +38,4 @@ From the table, fetch:
    is drift class #1/#2.
 
 > This skill checks *documentation* drift. Auditing changed `.ts` source against
-> the Violation Catalog is `security-scan`'s job (it fetches the same
-> docs). Don't duplicate the source audit here.
+> the Violation Catalog belongs to the review lenses, not here.

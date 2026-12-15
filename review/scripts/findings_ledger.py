@@ -1167,7 +1167,8 @@ def main(argv=None) -> int:
         "--create",
         action="store_true",
         help="start a ledger if none exists; needs --pr-url. The result has no "
-        "analysis context, so a consumer gets no local test command.",
+        "analysis context; /review:fix discovers the test setup itself and "
+        "records it with set-context.",
     )
     a.add_argument("--pr-url", help="only with --create")
     a.add_argument("--run")
