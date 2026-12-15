@@ -915,6 +915,26 @@ def _load_json(spec):
         return json.load(fh)
 
 
+# The review pipeline never supplies these; `fix` discovers them and records
+# them with `set-context`, so a rebuild must not wipe them.
+_CARRIED_CONTEXT_KEYS = ("test_setup", "build_system")
+
+
+def _carry_forward_context(ledger: dict, path) -> None:
+    """Keep what `set-context` recorded when a re-review rebuilds the ledger.
+
+    A value the new analysis supplied wins; an unreadable previous ledger is
+    treated as absent.
+    """
+    try:
+        previous = read_ledger(path).get("context") or {}
+    except (OSError, ValueError, AttributeError):
+        return
+    for key in _CARRIED_CONTEXT_KEYS:
+        if key in previous and key not in ledger["context"]:
+            ledger["context"][key] = previous[key]
+
+
 def _cmd_build(args):
     sources = {}
     for item in args.source or []:
@@ -933,6 +953,7 @@ def _cmd_build(args):
     out = args.out or ledger_path(
         ledger["repo"]["owner"], ledger["repo"]["name"], ledger["pr"]["number"]
     )
+    _carry_forward_context(ledger, out)
     write_ledger(out, ledger)
     print(f"{out}\t{len(ledger['findings'])} findings")
     return 0
@@ -972,9 +993,9 @@ def _cmd_append(args):
     added = append_findings(ledger, args.source, _load_json(getattr(args, "from")))
     write_ledger(args.ledger, ledger)
     if created:
-        # An empty `context` means no test_command, so a consumer has no local
-        # signal and must lean on CI. Say it here rather than let fix discover it.
-        print(f"created {args.ledger} with no analysis context")
+        # An empty `context` has no test_command until /review:fix discovers
+        # the test setup and records it with `set-context`.
+        print(f"created {args.ledger} with no test setup; /review:fix will discover it")
     print(f"appended {len(added)} finding(s): {', '.join(f['id'] for f in added) or '-'}")
     return 0
 

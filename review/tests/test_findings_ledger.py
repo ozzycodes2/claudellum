@@ -505,7 +505,7 @@ class AppendCreateTest(unittest.TestCase):
                 self.CI,
             )
             self.assertEqual(rc, 0)
-            self.assertIn("no analysis context", out)
+            self.assertIn("no test setup", out)
             led = findings_ledger.read_ledger(target)
             self.assertEqual(led["pr"]["number"], 42)
             self.assertEqual(led["repo"]["owner"], "acme")
@@ -536,7 +536,7 @@ class AppendCreateTest(unittest.TestCase):
                 self.CI,
             )
             self.assertEqual(rc, 0)
-            self.assertNotIn("no analysis context", out)
+            self.assertNotIn("no test setup", out)
             led = findings_ledger.read_ledger(target)
             self.assertEqual(led["context"]["languages"]["primary"], "rust")
 
@@ -722,6 +722,54 @@ class SetContextTest(unittest.TestCase):
                 self.assertEqual(rc, 2)
                 self.assertTrue(err)
             self.assertEqual(target.read_text(), before)
+
+
+class RebuildCarriesContextTest(unittest.TestCase):
+    """A re-review must not wipe the setup `set-context` recorded."""
+
+    SETUP = {"test_command": "make test", "can_run_safely": True}
+
+    def _build(self, td, analysis=None):
+        argv = ["build", "--pr-url", PR_URL, "--out", str(Path(td) / "pr-42.json")]
+        if analysis is not None:
+            apath = Path(td) / "analysis.json"
+            apath.write_text(json.dumps(analysis))
+            argv += ["--analysis", str(apath)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(findings_ledger.main(argv), 0)
+        return findings_ledger.read_ledger(Path(td) / "pr-42.json")
+
+    def _record(self, td, ctx):
+        with contextlib.redirect_stdout(io.StringIO()):
+            findings_ledger.main(["set-context", "--ledger", str(Path(td) / "pr-42.json"),
+                                  "--json", json.dumps(ctx)])
+
+    def test_rebuild_keeps_recorded_test_setup_and_build_system(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td)
+            self._record(td, {"test_setup": self.SETUP, "build_system": "make"})
+            ctx = self._build(td)["context"]
+            self.assertEqual(ctx["test_setup"], self.SETUP)
+            self.assertEqual(ctx["build_system"], "make")
+
+    def test_analysis_value_wins_over_the_previous_ledger(self):
+        new = {"test_command": "go test ./...", "can_run_safely": True}
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td)
+            self._record(td, {"test_setup": self.SETUP, "build_system": "make"})
+            ctx = self._build(td, {"test_setup": new})["context"]
+            self.assertEqual(ctx["test_setup"], new)
+            self.assertEqual(ctx["build_system"], "make")
+
+    def test_other_context_keys_are_not_carried_over(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td, {"languages": {"primary": "go"}})
+            self.assertNotIn("languages", self._build(td)["context"])
+
+    def test_unreadable_previous_ledger_is_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "pr-42.json").write_text("{not json")
+            self.assertEqual(self._build(td)["context"], {})
 
 
 class LedgerIoTest(unittest.TestCase):
