@@ -160,10 +160,10 @@ resolvable. This applies to human comments too, whenever their fix actually ship
    ledger as in Phase 2.
 2. **Check whether a ledger exists.** `/review:review` writes it; a PR that was
    never reviewed has none, and Phase 2 will create one with `--create`. A created
-   ledger has an **empty `context` block** — no `test_setup.test_command`, so
-   `/review:fix` has no local signal and commits unverified, leaning on CI. That is
-   a real limitation, not a detail: say it in the announcement, and suggest
-   `/review:review <pr-url>` first when the PR has not been reviewed.
+   ledger has an **empty `context` block**; `/review:fix` discovers the test setup
+   on its first run and records it there. Suggest `/review:review <pr-url>` first
+   when the PR has not been reviewed, so its findings are in the ledger before the
+   monitor starts.
 3. Announce the monitor is live and the cadence, then begin the loop.
 
 ### Phase 1 — Poll (each tick)
