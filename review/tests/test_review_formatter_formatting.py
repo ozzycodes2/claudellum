@@ -9,7 +9,10 @@ with:
 import contextlib
 import importlib.util
 import io
+import json
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "review_formatter.py"
@@ -454,6 +457,32 @@ class RetryAfter422Test(unittest.TestCase):
         self.f._post_review = fake
         with self.assertRaises(RuntimeError):
             self.f._retry_after_422("o", "r", 1, self.DIFF_MAP)
+
+
+class MainInputTest(unittest.TestCase):
+    """`--payload` lets a caller that cannot redirect stdin name the file."""
+
+    PAYLOAD = {"recommendation": "COMMENT", "summary": "s", "sections": [_section("Security")]}
+
+    def _body(self, argv, stdin=""):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), unittest.mock.patch("sys.stdin", io.StringIO(stdin)):
+            review_formatter.main(argv)
+        return out.getvalue()
+
+    def test_reads_the_payload_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "review-payload.json"
+            path.write_text(json.dumps(self.PAYLOAD))
+            from_file = self._body(["--payload", str(path)])
+        self.assertIn("Security", from_file)
+        self.assertEqual(from_file, self._body([], stdin=json.dumps(self.PAYLOAD)))
+
+    def test_dry_run_reads_the_payload_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "review-payload.json"
+            path.write_text(json.dumps(self.PAYLOAD))
+            self.assertIsInstance(json.loads(self._body(["--dry-run", "--payload", str(path)])), dict)
 
 
 if __name__ == "__main__":

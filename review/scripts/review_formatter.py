@@ -1418,14 +1418,20 @@ class ReviewFormatter:
         return response
 
 
-def main():
+def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description="Format and post PR reviews")
     parser.add_argument("--post", action="store_true", help="Post review to GitHub")
     parser.add_argument("--dry-run", action="store_true", help="Print payload (uses raw line numbers, not diff positions)")
-    args = parser.parse_args()
+    parser.add_argument("--payload", metavar="FILE",
+                        help="review payload to read instead of stdin, for callers that cannot redirect")
+    args = parser.parse_args(argv)
 
-    data = json.load(sys.stdin)
+    if args.payload:
+        with open(args.payload, encoding="utf-8") as fh:
+            data = json.load(fh)
+    else:
+        data = json.load(sys.stdin)
     formatter = ReviewFormatter(data)
 
     if args.dry_run:
