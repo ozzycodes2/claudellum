@@ -10,12 +10,12 @@ a three-dot diff file and a small `pr.json`, and the review has to land as a
     reviewbench.py emit --payload "$OUTPUT_DIR/review-payload.json" \\
         --pr-json "$RB_PR_JSON" --out "$RB_OUT" --agent "$RB_AGENT" \\
         --head "$RB_HEAD" --pr-number "$RB_PR_NUMBER" --base "$RB_BASE" \\
-        --repo "$PWD"
+        --repo "$PWD" --passes-dir "$OUTPUT_DIR"
     reviewbench.py validate --file "$RB_OUT" --head "$RB_HEAD" \\
         --pr-number "$RB_PR_NUMBER"
 
-`capture` writes the same `pr.diff`, `pr.files` and `pr-view.json` that Step
-1.4 gets from `gh`, so every pass runs unchanged. `emit` turns the Step 7
+`capture` writes the same `pr.diff`, `pr.files` and `pr-view.json` that
+`review-pipeline init` gets from `gh` online, so every pass runs unchanged. `emit` turns the Step 7
 payload into one ReviewBench finding per logical issue and refuses to write a
 file the harness would reject; a missing or unreadable payload still yields an
 empty, valid review, because a missing file fails the whole run.
@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -84,7 +85,7 @@ def pr_url(pr):
 
 
 def pr_view(pr, files):
-    """The `gh pr view --json` document Step 1.4 would have captured.
+    """The `gh pr view --json` document `review-pipeline init` would capture.
 
     Branch names are not part of the benchmark's inputs, so the SHAs stand in
     for them.
@@ -302,7 +303,29 @@ def _cmd_capture(args):
     return 0
 
 
+def copy_passes(src, out):
+    """Copy every top-level `*.json` in `src` to a `passes/` dir beside `out`.
+
+    The harness traces each emitted finding back to the pass that raised it
+    from these copies. Best effort: a failed copy costs the trace, never the
+    review, so it warns and carries on.
+    """
+    dest = Path(out).parent / "passes"
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        paths = sorted(Path(src).glob("*.json"))
+        for path in paths:
+            shutil.copyfile(path, dest / path.name)
+    except OSError as exc:
+        print(f"reviewbench: copying pass outputs failed ({exc})", file=sys.stderr)
+        return 0
+    return len(paths)
+
+
 def _cmd_emit(args):
+    if args.passes_dir:
+        # Copied first, so an emit that fails validation still leaves a trace.
+        copy_passes(args.passes_dir, args.out)
     pr = json.loads(Path(args.pr_json).read_text(encoding="utf-8"))
     pr_number = int(args.pr_number)
     findings = convert(_load_payload(args.payload), args.agent, limit=args.max, repo=args.repo)
@@ -363,6 +386,7 @@ def main(argv=None):
     e.add_argument("--base")
     e.add_argument("--repo", help="checkout at head; drops and clamps ranges against it")
     e.add_argument("--max", type=int, default=DEFAULT_LIMIT)
+    e.add_argument("--passes-dir", help="session output dir whose *.json to copy to passes/ beside --out")
 
     v = sub.add_parser("validate", help="check a findings.json against the contract")
     v.add_argument("--file", required=True)
