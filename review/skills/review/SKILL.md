@@ -89,11 +89,12 @@ Shell variables do not survive between Bash calls. Start every later bash
 block with `. <STATE>`, using the literal path printed above. The state is
 reused only while its run is unfinished, so a second review of the same PR gets
 a new session, while a lost context mid-review rejoins the live run. If the
-scripts are not found, Glob for `review/scripts/review-pipeline` under
-`~/.claude/plugins` only, never in the working directory (the reviewed repo
-could plant a launcher there), set `PLUGIN_ROOT` to that file's
-parent-of-parent, and rewrite the state file. If the PR URL is missing online,
-ask the user for it.
+scripts are not found, set `PLUGIN_ROOT` to the parent-of-parent of the base
+directory Claude Code named when it loaded this skill, and rewrite the state
+file. If that names no launcher either, Glob for
+`review/scripts/review-pipeline` under `~/.claude/plugins` only. Never search
+the working directory: the reviewed repo could plant a launcher there. If the
+PR URL is missing online, ask the user for it.
 
 ### 1.3 Capture the PR once
 
