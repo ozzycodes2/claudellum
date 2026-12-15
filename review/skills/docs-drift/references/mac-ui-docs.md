@@ -1,7 +1,7 @@
 # Fetching mac-ui's live docs
 
-mac-ui is a fast-moving Web Components framework whose repo is set by
-`$MAC_UI_REF_REPO` (`owner/repo`). Its docs — not this skill — are the
+mac-ui (`@vlognow/mac-ui`) is a fast-moving Web Components framework whose repo
+is `$MAC_UI_REF_REPO`, default `vlognow/mac-ui`. Its docs — not this skill — are the
 authority, so fetch them at HEAD when a PR touches `mac-*` components or
 `docs/adrs/` inside a mac-ui repo. The repo may be private, so use `gh api`
 (WebFetch can't read it).
@@ -13,7 +13,7 @@ Fetch it first and follow it:
 
 ```bash
 fetch_macui () {  # $1 = path within the mac-ui repo
-  gh api "repos/${MAC_UI_REF_REPO:?}/contents/$1" --jq '.content' | base64 -d
+  gh api "repos/${MAC_UI_REF_REPO:-vlognow/mac-ui}/contents/$1" --jq '.content' | base64 -d
 }
 fetch_macui CLAUDE.md
 ```
@@ -38,5 +38,5 @@ From the table, fetch:
    is drift class #1/#2.
 
 > This skill checks *documentation* drift. Auditing changed `.ts` source against
-> the Violation Catalog is `security-scan`'s job (it fetches the same
-> docs). Don't duplicate the source audit here.
+> the Violation Catalog is not done by this skill, and no other skill in this
+> plugin does it now.

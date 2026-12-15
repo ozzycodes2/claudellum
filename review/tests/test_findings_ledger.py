@@ -505,7 +505,7 @@ class AppendCreateTest(unittest.TestCase):
                 self.CI,
             )
             self.assertEqual(rc, 0)
-            self.assertIn("no analysis context", out)
+            self.assertIn("no test setup", out)
             led = findings_ledger.read_ledger(target)
             self.assertEqual(led["pr"]["number"], 42)
             self.assertEqual(led["repo"]["owner"], "acme")
@@ -536,7 +536,7 @@ class AppendCreateTest(unittest.TestCase):
                 self.CI,
             )
             self.assertEqual(rc, 0)
-            self.assertNotIn("no analysis context", out)
+            self.assertNotIn("no test setup", out)
             led = findings_ledger.read_ledger(target)
             self.assertEqual(led["context"]["languages"]["primary"], "rust")
 
@@ -618,6 +618,158 @@ class AckTest(unittest.TestCase):
             with self.assertRaises(KeyError):
                 findings_ledger.main(["ack", "--ledger", str(target), "--id", "F404",
                                       "--thread", "T", "--action", "reply"])
+
+
+class FinalFindingsBuildTest(unittest.TestCase):
+    """The pipeline's `final/<source>.json` files feed `build --source`."""
+
+    PANEL = {"findings": [
+        {"severity": "high", "path": "a.go", "line": 3, "title": "Long function",
+         "suggestion": "Apply Extract Function to split it."},
+        {"severity": "medium", "path": "b.go", "line": 9, "title": "Nil map write",
+         "suggestion": "Initialize the map."},
+    ]}
+    DOCS = {"findings": [
+        {"severity": "low", "path": "docs/a.md", "title": "Stale claim",
+         "drift_class": "stale-claim", "code_says": "returns error",
+         "fix": "Update the paragraph."},
+    ]}
+
+    def test_ledger_findings_equal_final_files(self):
+        led = build_ledger(pr_url=PR_URL, sources={
+            "panel": self.PANEL,
+            "docs-drift": self.DOCS,
+            "conventions": {"findings": []},
+        })
+        self.assertEqual(len(led["findings"]), 3)
+        by_title = {f["title"]: f for f in led["findings"]}
+        self.assertEqual(by_title["Long function"]["refactoring"], "Extract Function")
+        docs = by_title["Stale claim"]
+        self.assertEqual(docs["extra"]["drift_class"], "stale-claim")
+        self.assertEqual(docs["remedy"], "Update the paragraph.")
+
+    def test_empty_final_files_build_empty_ledger(self):
+        led = build_ledger(pr_url=PR_URL, sources={
+            "panel": {"findings": []},
+            "docs-drift": {"findings": []},
+            "conventions": {"findings": []},
+        })
+        self.assertEqual(led["findings"], [])
+
+    def test_pr_fields_come_from_analysis(self):
+        led = build_ledger(pr_url=PR_URL, sources={}, analysis={
+            "head_sha": "abc123", "base_branch": "main", "head_branch": "feat-x"})
+        self.assertEqual(led["pr"]["head_sha"], "abc123")
+        self.assertEqual(led["pr"]["base_branch"], "main")
+        self.assertEqual(led["pr"]["head_branch"], "feat-x")
+
+
+class SetContextTest(unittest.TestCase):
+    def _ledger(self, td, analysis=None):
+        target = Path(td) / "pr-42.json"
+        findings_ledger.write_ledger(
+            target, build_ledger(pr_url=PR_URL, sources={}, analysis=analysis))
+        return target
+
+    def _run(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = findings_ledger.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_merges_test_setup(self):
+        setup = {"test_command": "make test", "can_run_safely": True}
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td, {"languages": {"primary": "go"}})
+            rc, out, _ = self._run(
+                ["set-context", "--ledger", str(target), "--json", json.dumps({"test_setup": setup})])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out, "")
+            ctx = findings_ledger.read_ledger(target)["context"]
+            self.assertEqual(ctx["test_setup"], setup)
+            self.assertEqual(ctx["languages"], {"primary": "go"})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_creates_context_when_absent(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td)
+            led = findings_ledger.read_ledger(target)
+            del led["context"]
+            findings_ledger.write_ledger(target, led)
+            rc, _, _ = self._run(
+                ["set-context", "--ledger", str(target), "--json", '{"risk_class": ["ops"]}'])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                findings_ledger.read_ledger(target)["context"], {"risk_class": ["ops"]})
+
+    def test_rejects_unknown_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td)
+            before = target.read_text()
+            rc, _, err = self._run(
+                ["set-context", "--ledger", str(target), "--json",
+                 '{"test_setup": {"test_command": "x"}, "foo": 1}'])
+            self.assertEqual(rc, 2)
+            self.assertIn("foo", err)
+            self.assertEqual(target.read_text(), before)
+
+    def test_rejects_non_object_and_bad_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td)
+            before = target.read_text()
+            for bad in ('[1]', '"x"', '{not json'):
+                rc, _, err = self._run(["set-context", "--ledger", str(target), "--json", bad])
+                self.assertEqual(rc, 2)
+                self.assertTrue(err)
+            self.assertEqual(target.read_text(), before)
+
+
+class RebuildCarriesContextTest(unittest.TestCase):
+    """A re-review must not wipe the setup `set-context` recorded."""
+
+    SETUP = {"test_command": "make test", "can_run_safely": True}
+
+    def _build(self, td, analysis=None):
+        argv = ["build", "--pr-url", PR_URL, "--out", str(Path(td) / "pr-42.json")]
+        if analysis is not None:
+            apath = Path(td) / "analysis.json"
+            apath.write_text(json.dumps(analysis))
+            argv += ["--analysis", str(apath)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(findings_ledger.main(argv), 0)
+        return findings_ledger.read_ledger(Path(td) / "pr-42.json")
+
+    def _record(self, td, ctx):
+        with contextlib.redirect_stdout(io.StringIO()):
+            findings_ledger.main(["set-context", "--ledger", str(Path(td) / "pr-42.json"),
+                                  "--json", json.dumps(ctx)])
+
+    def test_rebuild_keeps_recorded_test_setup_and_build_system(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td)
+            self._record(td, {"test_setup": self.SETUP, "build_system": "make"})
+            ctx = self._build(td)["context"]
+            self.assertEqual(ctx["test_setup"], self.SETUP)
+            self.assertEqual(ctx["build_system"], "make")
+
+    def test_analysis_value_wins_over_the_previous_ledger(self):
+        new = {"test_command": "go test ./...", "can_run_safely": True}
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td)
+            self._record(td, {"test_setup": self.SETUP, "build_system": "make"})
+            ctx = self._build(td, {"test_setup": new})["context"]
+            self.assertEqual(ctx["test_setup"], new)
+            self.assertEqual(ctx["build_system"], "make")
+
+    def test_other_context_keys_are_not_carried_over(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._build(td, {"languages": {"primary": "go"}})
+            self.assertNotIn("languages", self._build(td)["context"])
+
+    def test_unreadable_previous_ledger_is_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "pr-42.json").write_text("{not json")
+            self.assertEqual(self._build(td)["context"], {})
 
 
 class LedgerIoTest(unittest.TestCase):

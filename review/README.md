@@ -1,12 +1,13 @@
 # review
 
-Comprehensive, language-agnostic PR review. One orchestrator skill coordinates a
-change analysis (with **risk_class** routing), a 2-pass deep
-code review (expanded concurrency), risk-gated quality-review passes
-(`domain-architecture`, `data-contracts`, `ops-reliability`, `change-evolution`),
-security scanning (OWASP deepen), documentation-drift checks (light DX fold) — then posts a single unified GitHub review (summary +
-inline comments). Rust and `mac-ui` Web Components changes get first-class,
-tailored checks. Test execution and coverage analysis are intentionally left to CI.
+PR review by a Go pipeline, `review-pipeline`, that runs seven passes as
+parallel headless Claude Code sessions: five lenses (contracts, logic,
+reliability, security, tests), a conventions pass and a docs-drift pass. An Opus
+coordinator reconciles their findings and a Sonnet judge rules on any the
+coordinator dropped. The `review` skill captures the PR, drives the binary and
+posts one unified GitHub review (summary + inline comments). Test execution and
+coverage analysis are left to CI. See [pipeline/README.md](pipeline/README.md)
+for the Go program.
 
 ## Usage
 
@@ -14,37 +15,27 @@ tailored checks. Test execution and coverage analysis are intentionally left to 
 > review this PR: https://github.com/org/repo/pull/123
 ```
 
-Or invoke the orchestrator explicitly:
+Or invoke the skill explicitly:
 
 ```
 /review:review https://github.com/org/repo/pull/123
 ```
 
-The orchestrator runs the full workflow and posts one consolidated review to the PR
-(it never auto-approves — the recommendation is always `COMMENT` or `REQUEST_CHANGES`,
-keeping a human in the loop).
+The review never auto-approves — the recommendation is always `COMMENT` or
+`REQUEST_CHANGES`, keeping a human in the loop.
 
 ## Skills
 
 | Skill | What it does |
 |-------|--------------|
-| `review` | Orchestrator — runs all phases and posts the unified review. |
-| `analyze` | Detects languages, frameworks, test setup, impact/security sensitivity, and **`risk_class`**. |
-| `domain-architecture` | QR pass — domain model, architecture dependency rules, team/org boundaries (taxonomy categories 1 Domain, 2 Architecture, 15 Team / org boundaries). Risk-gated on `domain`. |
-| `data-contracts` | QR pass — data consistency + API/event contracts (categories 7 Data & consistency, 11 API / contract design). Risk-gated on `data` / `api`. |
-| `ops-reliability` | QR pass — reliability, performance, concurrency leftovers (categories 8 Reliability & operability, 10 Performance & scalability, plus concurrency leftovers). Risk-gated on `ops` / `concurrency`. |
-| `change-evolution` | QR pass — CD readiness + design quality YAGNI/deep modules (categories 5 Change & evolution, 4 Design quality). Gated on size/mixed/CD/design. |
-| `security-scan` | Runs available static analyzers, scoped to the diff's added lines; deepens OWASP authz/IDOR, business-logic abuse, SSRF, PII-in-logs; audits dependencies only when the PR changes a manifest; degrades gracefully when tools aren't installed. |
-| `docs-drift` | Detects docs drift (ADRs, OpenAPI, rendered artifacts, READMEs, comments) plus light DX fold (runbooks / caller migration) and completeness gaps. |
-| `codegen` | Drafts tests, docstrings, and CHANGELOG entries to fill surfaced gaps. Standalone — invoke it by name; `review` does not call it. |
+| `review` | Runs the pipeline and posts the unified review. Writes the findings ledger. |
+| `docs-drift` | Detects docs drift (ADRs, OpenAPI, rendered artifacts, READMEs, comments) plus light DX fold (runbooks / caller migration) and completeness gaps. The pipeline's docs pass invokes it; it can also run standalone. |
 | `fix` | Applies the recorded findings — refactors each smell by its named Fowler/Kerievsky move in the language's own idiom, rewrites flagged docs and comments, regenerates stale artifacts, defers design decisions. One commit per finding, then pushes the head branch once the suite is green and replies to and resolves the review comments that raised them; **never merges or force-pushes**. |
 | `monitor-pr` | Continuously watches a PR (drive with `/loop`) for CI failures and new review comments, appends them to the findings ledger, delegates every edit to `fix`, pushes, and resolves/acknowledges each comment once its fix is pushed. |
 
-**Anti-patterns:** each pass owns its slice at
-`skills/<pass>/references/anti-patterns.md`, so it can address no other. Shared
-severity and routing live in `shared/severity-rubric.md` and
-`shared/risk-class-routing.md`. Taxonomy source:
-`shared/quality-review-pr-review-taxonomy.md`.
+Shared severity lives in `shared/severity-rubric.md`; the taxonomy source is
+`shared/quality-review-pr-review-taxonomy.md`. Pass prompts and anti-patterns
+are embedded in the binary (`pipeline/assets/`).
 
 **Clean Code & design quality:** craft issues that hit correctness, invariants,
 or maintainability are **blockers**, not deferred to nits — and not exempted by
@@ -53,19 +44,14 @@ finding names the refactoring that resolves it (Fowler, *Refactoring*;
 Kerievsky, *Refactoring to Patterns*), using the language's idiom where it
 diverges from the catalog's OO move.
 
-**Rust & mac-ui tailoring:** `analyze` detects Rust (cargo/just/nextest)
-and `mac-ui` Web Components usage. When present, `security-scan`
-and `docs-drift` adapt automatically — running cargo supply-chain tools
-and Rust correctness/PHI checks, and fetching mac-ui's **live** authority docs
-at review time since the framework changes.
-
-mac-ui tailoring is off until you set two environment variables, e.g. in the
-`env` block of `~/.claude/settings.json`: `MAC_UI_PACKAGE` (the npm package,
-`@scope/mac-ui`) and `MAC_UI_REF_REPO` (the GitHub repo holding its docs,
-`owner/repo`).
-
-Each sub-skill can also be invoked standalone (e.g. `/review:security-scan <PR_URL>`,
-`/review:domain-architecture <PR_URL>`).
+**mac-ui tailoring:** `docs-drift` fetches mac-ui's **live** authority docs at
+review time, since the framework changes, and checks the repo's docs against
+them. It does this when the PR uses mac-ui: a `package.json` (root or workspace)
+lists `@vlognow/mac-ui`, or the diff imports from it or references `mac-*`
+elements. The docs come from `vlognow/mac-ui`; set `MAC_UI_REF_REPO`
+(`owner/repo`), e.g. in the `env` block of `~/.claude/settings.json`, to use
+another repo. Auditing source against mac-ui's violation catalog is not
+covered.
 
 ## Fix the findings
 
@@ -134,12 +120,13 @@ outside every repository, so it survives compaction, `git clean`, and worktree
 switches — which is what makes `fix` resumable and lets a killed run pick up
 without double-committing.
 
-**It may contain source excerpts from the repository under review.** A security
-finding quotes the offending line, so the directory is created mode `700` and
-each file mode `600`. Secret *values* are never stored — a hardcoded-credential
-finding keeps a `sha256:` fingerprint, enough to tell two findings apart and not
-enough to use. Nothing is written to it that a reviewer could not already read in
-the diff.
+**It may contain source excerpts from the repository under review.** A finding
+quotes the offending line in its body or suggested change, and the ledger keeps
+the findings as the review posted them, so the directory is created mode `700`
+and each file mode `600`. Nothing redacts a credential a finding quotes: if the
+diff contains one, the ledger can too, exactly as the posted review does.
+Nothing is written to it that a reviewer could not already read in the diff or
+the posted review.
 
 ## Monitor a PR (post-open)
 
@@ -172,12 +159,12 @@ the record. It never merges or force-pushes — that stays with you.
 ```
 /review:review <PR_URL>
   │
-  ├─ Phase 1  analyze → risk_class
-  │            ├─ 2-pass bug-finder (parallel, model-diverse)
-  │            └─ QR passes gated by risk_class (parallel Task)
-  ├─ Phase 2  security-scan · docs-drift               (parallel)
-  └─ Phase 3  synthesize → merge recommendation → post unified review
-              └─ write the findings ledger
+  ├─ capture the PR (diff, metadata)
+  ├─ scripts/review-pipeline start → passes (parallel)
+  │    lenses ×5 · conventions · docs-drift
+  │    → coordinator (Opus) → judge (Sonnet)
+  ├─ write the findings ledger
+  └─ post the unified review
 
 /review:fix [<PR>]            reads the ledger → routes → commits one per finding
                               → suite once per partition → green → pushes
@@ -187,28 +174,47 @@ the record. It never merges or force-pushes — that stays with you.
                               → acknowledges what the push made visible
 ```
 
-The deep code review is self-contained: the orchestrator spawns two independent
-bug-finders (NPE/lifecycle tracing, resource leaks, security sinks, races,
-deadlocks, TOCTOU, async cancellation, concurrent idempotency, DLQ/poison,
-control-flow, architectural consistency) and merges their findings, flagging any
-issue found by multiple passes as high-confidence.
+## The pipeline binary
+
+`scripts/review-pipeline` is a launcher that resolves a binary matching the
+plugin version, so the skill and binary never drift, then execs it. It tries, in
+order:
+
+1. `$REVIEW_PIPELINE`, used as-is (point it at a local build).
+2. The cache, `${REVIEW_PIPELINE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/review-pipeline}/<version>/<os>_<arch>/review-pipeline`.
+3. The release asset of tag `review-v<version>`, fetched with
+   `gh release download` from `$REVIEW_PIPELINE_REPO` (default: the `repository`
+   in `plugin.json`) and checked against `SHA256SUMS`. A mismatch aborts rather
+   than falling through. The verified binary is cached.
+4. `go build` of `pipeline/`, with the release build's flags. Also cached.
+
+If none works the launcher exits with `no review-pipeline binary` and says to
+check `gh` auth and that the release exists, or to install Go. Supported
+platforms are darwin and linux on amd64 and arm64.
+
+## Releasing
+
+Bumping `version` in `.claude-plugin/plugin.json` (and the matching entry in the
+root `.claude-plugin/marketplace.json`) and merging to `main` runs the `release`
+job in `.github/workflows/review.yml`, which publishes `review-v<version>` with
+`review-pipeline_<os>_<arch>` for four platforms and `SHA256SUMS`. Merge the bump
+only with the pipeline changes it ships, and until the release exists the
+launcher falls back to `go build`. Pull requests touching `review/**` run the
+`test` job.
 
 ## Requirements
 
-- **`gh` CLI**, authenticated (`gh auth status`) — all PR data comes from `gh pr`.
+- **`gh` CLI**, authenticated (`gh auth status`) with access to this repository
+  — PR data comes from `gh pr`, and the binary from `gh release download`.
+- **Go**, only when the release asset can't be downloaded.
 - **Python 3.14+** — the review formatter (`scripts/review_formatter.py`, standard
   library only) builds and posts the structured GitHub review.
-- Optional: `semgrep`, language linters, and dependency-audit tools for richer
-  `security-scan` results (it degrades gracefully without them).
+- The `claude` CLI, which the pipeline runs for each pass.
 
 ## Notes
 
-- Pattern scanners are scoped to the lines the PR added
-  (`scripts/changed_lines.py`). Findings elsewhere in a touched file are real
-  but pre-existing; the count of what was scoped out is reported.
-- `codegen` is standalone: `review` does not call it, and nothing it writes
-  reaches the findings ledger. Generated code is for review only — never
-  auto-committed.
+- Semgrep and dependency-audit scanning left the plugin with `security-scan`
+  (removed in 0.16.0). The security lens reviews the diff by reading it.
 - Fix agents edit; they never commit and never run the test suite. The `fix`
   orchestrator commits each finding and runs the suite once per partition,
   bisecting the partition if it goes red.
@@ -217,5 +223,3 @@ issue found by multiple passes as high-confidence.
   `monitor-pr` delegates to it.
 - Test execution and coverage/test-gap analysis are intentionally out of scope —
   CI already runs the suite and measures coverage, so the review doesn't duplicate it.
-- Cost: roughly ~$3–8 per PR depending on how many QR passes gate on
-  (2-pass deep review + analysis + zero-to-four QR skills).

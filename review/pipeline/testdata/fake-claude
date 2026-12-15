@@ -1,0 +1,29 @@
+#!/bin/sh
+# Stands in for `claude -p`: writes a canned file to the path the prompt names
+# and prints a result line. FAKE_COORD picks the coordinator's behaviour (ok,
+# partial, none); FAKE_FAIL names a pass file that exits 1; FAKE_SLEEP delays
+# every pass; FAKE_EMPTY makes every pass find nothing.
+prompt=$(cat)
+echo "args=$* claudecode=${CLAUDECODE:-unset}" >> "$FAKE_LOG"
+path=$(printf '%s' "$prompt" | grep -oE 'Write [^ ]+\.json' | head -1 | cut -c7-)
+name=$(basename "$path")
+[ -n "$FAKE_SLEEP" ] && exec sleep "$FAKE_SLEEP"
+if [ "$name" = "$FAKE_FAIL" ]; then echo "boom" >&2; exit 1; fi
+case "$name" in
+  logic.json|contracts.json|reliability.json|security.json|tests.json)
+    if [ -n "$FAKE_EMPTY" ]; then body='{"findings":[]}'; else
+      body="{\"findings\":[{\"severity\":\"high\",\"path\":\"a.py\",\"line\":1,\"title\":\"T-$name\",\"body\":\"b\",\"suggestion\":\"s\",\"confidence\":0.9}]}"
+    fi ;;
+  coordinator-*-rest.json) body='{"kept":["c2","c3","c4","c5"],"dropped":[]}' ;;
+  coordinator-*.json)
+    case "$FAKE_COORD" in
+      none) body= ;;
+      partial) body='{"kept":["c1"],"dropped":[]}' ;;
+      *) body='{"kept":["c1","c2","c3","c5"],"dropped":[{"id":"c4","reason":"disproved","evidence":"a.py:1"}]}' ;;
+    esac ;;
+  judge-*.json) body='{"restored":["c4"]}' ;;
+  *) body='{"findings":[]}' ;;
+esac
+[ -n "$body" ] && printf '%s' "$body" > "$path"
+echo "warning: not json"
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.1,"num_turns":3,"duration_ms":10,"result":" done ","usage":{"input_tokens":1},"modelUsage":{"m":{}}}'

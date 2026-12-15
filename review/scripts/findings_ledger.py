@@ -915,6 +915,26 @@ def _load_json(spec):
         return json.load(fh)
 
 
+# The review pipeline never supplies these; `fix` discovers them and records
+# them with `set-context`, so a rebuild must not wipe them.
+_CARRIED_CONTEXT_KEYS = ("test_setup", "build_system")
+
+
+def _carry_forward_context(ledger: dict, path) -> None:
+    """Keep what `set-context` recorded when a re-review rebuilds the ledger.
+
+    A value the new analysis supplied wins; an unreadable previous ledger is
+    treated as absent.
+    """
+    try:
+        previous = read_ledger(path).get("context") or {}
+    except (OSError, ValueError, AttributeError):
+        return
+    for key in _CARRIED_CONTEXT_KEYS:
+        if key in previous and key not in ledger["context"]:
+            ledger["context"][key] = previous[key]
+
+
 def _cmd_build(args):
     sources = {}
     for item in args.source or []:
@@ -933,6 +953,7 @@ def _cmd_build(args):
     out = args.out or ledger_path(
         ledger["repo"]["owner"], ledger["repo"]["name"], ledger["pr"]["number"]
     )
+    _carry_forward_context(ledger, out)
     write_ledger(out, ledger)
     print(f"{out}\t{len(ledger['findings'])} findings")
     return 0
@@ -972,9 +993,9 @@ def _cmd_append(args):
     added = append_findings(ledger, args.source, _load_json(getattr(args, "from")))
     write_ledger(args.ledger, ledger)
     if created:
-        # An empty `context` means no test_command, so a consumer has no local
-        # signal and must lean on CI. Say it here rather than let fix discover it.
-        print(f"created {args.ledger} with no analysis context")
+        # An empty `context` has no test_command until /review:fix discovers
+        # the test setup and records it with `set-context`.
+        print(f"created {args.ledger} with no test setup; /review:fix will discover it")
     print(f"appended {len(added)} finding(s): {', '.join(f['id'] for f in added) or '-'}")
     return 0
 
@@ -1112,6 +1133,34 @@ def _cmd_unlock(args):
     return 0
 
 
+def _cmd_set_context(args):
+    """Merge top-level keys into `context`, e.g. a test setup `fix` discovered.
+
+    Only `_CONTEXT_KEYS` are accepted so a typo cannot silently park data where
+    no consumer reads it. Exits 2 on bad input and leaves the ledger untouched.
+    """
+    try:
+        update = json.loads(args.json)
+    except json.JSONDecodeError as exc:
+        print(f"set-context: --json is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(update, dict):
+        print("set-context: --json must be a JSON object", file=sys.stderr)
+        return 2
+    unknown = [k for k in update if k not in _CONTEXT_KEYS]
+    if unknown:
+        print(
+            f"set-context: unknown context key(s): {', '.join(unknown)}; "
+            f"allowed: {', '.join(_CONTEXT_KEYS)}",
+            file=sys.stderr,
+        )
+        return 2
+    ledger = read_ledger(args.ledger)
+    ledger.setdefault("context", {}).update(update)
+    write_ledger(args.ledger, ledger)
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="findings_ledger.py", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1139,7 +1188,8 @@ def main(argv=None) -> int:
         "--create",
         action="store_true",
         help="start a ledger if none exists; needs --pr-url. The result has no "
-        "analysis context, so a consumer gets no local test command.",
+        "analysis context; /review:fix discovers the test setup itself and "
+        "records it with set-context.",
     )
     a.add_argument("--pr-url", help="only with --create")
     a.add_argument("--run")
@@ -1150,6 +1200,11 @@ def main(argv=None) -> int:
     s.add_argument("--status")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=_cmd_show)
+
+    sc = sub.add_parser("set-context", help="merge keys into the ledger's recorded context")
+    sc.add_argument("--ledger", required=True)
+    sc.add_argument("--json", required=True, help="JSON object of context keys to set")
+    sc.set_defaults(fn=_cmd_set_context)
 
     ak = sub.add_parser("ack", help="record that a finding's review thread was answered")
     ak.add_argument("--ledger", required=True)

@@ -52,8 +52,7 @@ The order findings are worked in is load-bearing, not cosmetic.
 ## Model, pinned per strategy
 
 Never omit `model`. An omitted `model` inherits the session model, which
-collapses the intended split — the same trap documented in
-`skills/review/SKILL.md` for the two bug-finder passes.
+collapses the intended split, so every dispatch names its model.
 
 | Strategy | `subagent_type` | `model` | Why |
 |---|---|---|---|

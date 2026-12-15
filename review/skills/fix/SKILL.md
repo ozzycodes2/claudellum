@@ -106,6 +106,31 @@ review, **every `line` in the ledger is suspect.** Warn, and treat agent rule 5
 
 ### 1.4 Establish a green baseline
 
+If `context.test_setup` is absent — a ledger `/review:review` wrote carries none,
+and neither does one `monitor-pr` created with `--create` — derive it from the
+repo about to be edited. Read the task runner first (`justfile`, `Makefile`,
+`package.json` scripts, `Cargo.toml`, `pyproject.toml`), then the CI workflow
+steps, and settle:
+
+- `test_command`, `can_run_safely`, `safety_notes`
+- `build_system.commands`: `test`, `lint`, and the build or regeneration recipes
+
+`can_run_safely` is false when the suite needs services, credentials, or network
+it cannot confirm locally; say which in `safety_notes`. Record it so later runs
+and `monitor-pr` ticks reuse it:
+
+```bash
+python3 "$LEDGER_PY" set-context --ledger "$LEDGER" --json \
+  '{"test_setup": {"test_command": "<cmd>", "can_run_safely": true, "safety_notes": "<why not, if false>"},
+    "build_system": {"commands": {"test": "<cmd>", "lint": "<cmd>"}}}'
+```
+
+`set-context` replaces each top-level key it is given. A ledger may already hold
+a `build_system` with `type`, `files`, or `install`, so read `context.build_system`
+first and merge the discovered `commands` into it before recording.
+
+Then continue to the baseline.
+
 ```bash
 # only when context.test_setup.can_run_safely is true
 <context.test_setup.test_command>
@@ -469,6 +494,11 @@ Not acknowledged (<n>):
 Pushed <n> commit(s) to origin/<branch> (<sha>..<sha>). CI is re-running.
 ```
 
+When Step 1.4 discovered the test setup, open the report with a line saying so
+and what it recorded — `Test setup discovered and recorded: <test_command>
+(can_run_safely: <bool>), lint: <lint command>` — so the user can correct a wrong
+guess before the next run reuses it.
+
 The last line states what reached the remote. When Step 6.5 was skipped or
 refused, say which and name the command that finishes the job:
 
@@ -522,7 +552,8 @@ paths>` to discard a dead run's in-flight edits after the user confirms (Step
 
 - Repo-agnostic by construction. Every command comes from the ledger's `context`
   block (`test_setup.test_command`, `build_system.commands.*`,
-  `languages.primary`); nothing about a toolchain, a ticket format, or a
+  `languages.primary`), discovered from the repo and recorded there when absent
+  (Step 1.4); nothing about a toolchain, a ticket format, or a
   directory layout is hardcoded.
 - Resumable. State lives in the ledger, outside the repository, so it survives
   compaction, `git clean`, and worktree switches.

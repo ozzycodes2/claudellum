@@ -2,8 +2,7 @@
 
 Inline these per dispatch. A subagent runs with the **reviewed repository** as
 its working directory and cannot resolve a path inside this skill, so paste the
-catalog row, the idiom rows, and the rules in full. The same constraint is
-documented for the bug-finder passes in `skills/review/SKILL.md`.
+catalog row, the idiom rows, and the rules in full.
 
 Substitute `<…>` placeholders before sending. Never send a prompt with an
 unfilled placeholder — an agent that cannot see the finding will invent one.

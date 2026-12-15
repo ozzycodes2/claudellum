@@ -1,0 +1,121 @@
+#!/bin/sh
+# Launcher for the review-pipeline Go binary. Resolves a binary that matches
+# this plugin's version (so skill and binary never drift), then execs it:
+#
+#   1. $REVIEW_PIPELINE, used as-is
+#   2. <cache>/<version>/<os>_<arch>/review-pipeline
+#   3. the release asset from tag review-v<version>, fetched with `gh` and
+#      checked against SHA256SUMS
+#   4. `go build` of ../pipeline, with the same flags the release build uses
+#
+# REVIEW_PIPELINE_CACHE overrides the cache root; REVIEW_PIPELINE_REPO
+# overrides the owner/name that `plugin.json` "repository" provides.
+
+die() {
+    echo "review-pipeline: $*" >&2
+    exit 1
+}
+
+script_dir=$(cd "$(dirname "$0")" && pwd) || die "cannot resolve launcher directory"
+
+if [ -n "$REVIEW_PIPELINE" ]; then
+    exec "$REVIEW_PIPELINE" "$@"
+fi
+
+plugin_root="$script_dir/.."
+plugin_json="$plugin_root/.claude-plugin/plugin.json"
+
+plugin_field() {
+    # -I: the cwd is the PR checkout, so it must not be importable.
+    python3 -I -c '
+import json, re, sys
+data = json.load(open(sys.argv[1]))
+if sys.argv[2] == "version":
+    print(data["version"])
+else:
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", data.get("repository", ""))
+    print(m.group(1) if m else "")
+' "$plugin_json" "$1" 2>/dev/null
+}
+
+case $(uname -s) in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) die "unsupported platform: $(uname -s) $(uname -m)" ;;
+esac
+case $(uname -m) in
+    x86_64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) die "unsupported platform: $(uname -s) $(uname -m)" ;;
+esac
+
+version=$(plugin_field version)
+[ -n "$version" ] || die "cannot read version from $plugin_json"
+
+cache_root=${REVIEW_PIPELINE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/review-pipeline}
+target_dir="$cache_root/$version/${os}_${arch}"
+target="$target_dir/review-pipeline"
+
+if [ -x "$target" ]; then
+    exec "$target" "$@"
+fi
+
+mkdir -p "$target_dir" || die "cannot create cache directory $target_dir"
+tmp=$(mktemp -d "$target_dir/.tmp.XXXXXX") || die "cannot create temp dir in $target_dir"
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM HUP
+
+# Move a finished binary into place. mv within one directory is atomic, so a
+# concurrent launcher sees either nothing or a complete file. If another
+# launcher got there first, its copy is identical; keep it.
+install_binary() {
+    chmod 755 "$1" || die "cannot chmod $1"
+    if [ ! -x "$target" ]; then
+        mv "$1" "$target" || die "cannot install binary to $target"
+    fi
+}
+
+run_installed() {
+    rm -rf "$tmp"
+    exec "$target" "$@"
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+download_release() {
+    repo=${REVIEW_PIPELINE_REPO:-$(plugin_field repository)}
+    [ -n "$repo" ] || return 1
+    command -v gh >/dev/null 2>&1 || return 1
+    gh release download "review-v$version" -R "$repo" --dir "$tmp" \
+        -p "review-pipeline_${os}_${arch}" -p SHA256SUMS >/dev/null 2>&1
+}
+
+if download_release; then
+    asset="review-pipeline_${os}_${arch}"
+    want=$(awk -v f="$asset" '$2 == f || $2 == "*" f {print $1; exit}' "$tmp/SHA256SUMS")
+    got=$(sha256_of "$tmp/$asset")
+    if [ -z "$want" ] || [ "$want" != "$got" ]; then
+        die "checksum mismatch for $asset (release review-v$version); refusing to run it"
+    fi
+    install_binary "$tmp/$asset"
+    run_installed "$@"
+fi
+
+if command -v go >/dev/null 2>&1 && [ -d "$plugin_root/pipeline" ]; then
+    (
+        cd "$plugin_root/pipeline" &&
+            CGO_ENABLED=0 go build -trimpath \
+                -ldflags "-s -w -X main.version=$version" \
+                -o "$tmp/review-pipeline" .
+    ) >&2 || die "go build of $plugin_root/pipeline failed"
+    install_binary "$tmp/review-pipeline"
+    run_installed "$@"
+fi
+
+die "no review-pipeline binary: release review-v$version not downloadable (check gh auth and that the release exists) and Go is not installed for a local build"
