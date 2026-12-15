@@ -1,0 +1,101 @@
+name: review
+
+on:
+  pull_request:
+    paths:
+      - "review/**"
+      - ".github/workflows/review.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "review/.claude-plugin/plugin.json"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: review/pipeline/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Go vet and tests
+        run: make -C review/pipeline test
+      - name: Python tests
+        run: python3 -m unittest discover -s review/tests
+
+  release:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: review/pipeline/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Read plugin version
+        id: version
+        run: |
+          version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' review/.claude-plugin/plugin.json)
+          if [ -z "$version" ]; then
+            echo "cannot read version from plugin.json" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check for existing release
+        id: existing
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "review-v$VERSION" >/dev/null 2>&1; then
+            echo "release review-v$VERSION already exists; nothing to publish"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Go vet and tests
+        if: steps.existing.outputs.exists == 'false'
+        run: make -C review/pipeline test
+      - name: Python tests
+        if: steps.existing.outputs.exists == 'false'
+        run: python3 -m unittest discover -s review/tests
+      - name: Build binaries
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          for goos in darwin linux; do
+            for goarch in amd64 arm64; do
+              (
+                cd "$GITHUB_WORKSPACE/review/pipeline"
+                GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath \
+                  -ldflags "-s -w -X main.version=$VERSION" \
+                  -o "$GITHUB_WORKSPACE/dist/review-pipeline_${goos}_${goarch}" .
+              )
+            done
+          done
+          (
+            cd "$GITHUB_WORKSPACE/dist"
+            sha256sum review-pipeline_* > SHA256SUMS
+          )
+      - name: Publish release
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "review-v$VERSION" dist/* \
+            --title "review $VERSION" --notes ""
