@@ -306,6 +306,12 @@ func writeAnalysis(out, pr string) (string, error) {
 		"languages":  map[string]any{"primary": primary, "detected": detected},
 		"risk_class": []string{},
 	}
+	view := prView(out)
+	for key, field := range map[string]string{"head_sha": "headRefOid", "base_branch": "baseRefName", "head_branch": "headRefName"} {
+		if v := str(view[field]); v != "" {
+			doc[key] = v
+		}
+	}
 	return primary, writeJSON(filepath.Join(out, "pr-analysis-"+pr+".json"), doc)
 }
 
@@ -705,6 +711,20 @@ func buildPayload(out, pr, model string) (map[string]any, note, error) {
 			f["body"] = strings.TrimSpace(fmt.Sprintf("%s Rule: `%s`.", str(f["body"]), str(f["rule_source"])))
 		}
 		bySource[source] = append(bySource[source], f)
+	}
+
+	// The findings ledger reads these, so it holds exactly what was posted.
+	if err := os.MkdirAll(filepath.Join(out, "final"), 0o700); err != nil {
+		return nil, note{}, err
+	}
+	for _, source := range sources {
+		found := bySource[source]
+		if found == nil {
+			found = []finding{}
+		}
+		if err := writeJSON(filepath.Join(out, "final", source+".json"), map[string]any{"findings": found}); err != nil {
+			return nil, note{}, err
+		}
 	}
 
 	langs := asMap(analysis["languages"])

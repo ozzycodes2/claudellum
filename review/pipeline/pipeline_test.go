@@ -518,3 +518,104 @@ func TestHelpers(t *testing.T) {
 		t.Error("nonEmpty")
 	}
 }
+
+func TestWriteAnalysisPRFields(t *testing.T) {
+	out := newDir(t)
+	put(t, out, "pr-view.json", map[string]any{"headRefOid": "abc123", "baseRefName": "main", "headRefName": "feat-x"})
+	if _, err := writeAnalysis(out, pr); err != nil {
+		t.Fatal(err)
+	}
+	a := get(t, out, "pr-analysis-7.json")
+	if a["head_sha"] != "abc123" || a["base_branch"] != "main" || a["head_branch"] != "feat-x" {
+		t.Errorf("pr fields = %v %v %v", a["head_sha"], a["base_branch"], a["head_branch"])
+	}
+
+	bare := t.TempDir()
+	if _, err := writeAnalysis(bare, pr); err != nil {
+		t.Fatal(err)
+	}
+	a = get(t, bare, "pr-analysis-7.json")
+	for _, k := range []string{"head_sha", "base_branch", "head_branch"} {
+		if _, ok := a[k]; ok {
+			t.Errorf("%s present without pr-view.json", k)
+		}
+	}
+}
+
+func TestFinalFindingsMatchPayload(t *testing.T) {
+	drop := func(id string) map[string]any {
+		return map[string]any{"id": id, "reason": "generic", "evidence": "x"}
+	}
+	cases := []struct {
+		name         string
+		coord, judge map[string]any
+		empty        bool
+	}{
+		{"coordinator drops one, judge restores none",
+			map[string]any{"kept": []any{"c1", "c3", "c4", "c5"}, "dropped": []any{drop("c2")}},
+			map[string]any{"restored": []any{}}, false},
+		{"coordinator drops two, judge restores one",
+			map[string]any{"kept": []any{"c1", "c3", "c5"}, "dropped": []any{drop("c2"), drop("c4")}},
+			map[string]any{"restored": []any{"c4"}}, false},
+		{"coordinator file missing", nil, nil, false},
+		{"zero candidates", nil, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := newDir(t)
+			if !tc.empty {
+				put(t, out, "panel/logic.json", findings(f("high one", "severity", "high", "confidence", 0.9, "dedupe_key", "k"), f("med one")))
+				put(t, out, "panel/security.json", findings(f("blocked med", "decoration", "blocking")))
+				put(t, out, "docs-drift-7.json", findings(f("stale doc", "fix", "edit README")))
+				put(t, out, "conventions-7.json", findings(f("rule broken", "rule_source", "AGENTS.md:9")))
+			}
+			buildCandidates(out, pr)
+			if tc.coord != nil {
+				put(t, out, "coordinator-7.json", tc.coord)
+			}
+			if tc.judge != nil {
+				put(t, out, "judge-7.json", tc.judge)
+			}
+			if _, _, err := buildPayload(out, pr, "m"); err != nil {
+				t.Fatal(err)
+			}
+			payload := get(t, out, "review-payload.json")
+			want := map[string][]any{}
+			for _, s := range payload["sections"].([]any) {
+				for src, title := range sectionOf {
+					if title == str(asMap(s)["title"]) {
+						want[src], _ = asMap(s)["findings"].([]any)
+					}
+				}
+			}
+			total := 0
+			for _, src := range sources {
+				doc := get(t, out, filepath.Join("final", src+".json"))
+				got, ok := doc["findings"].([]any)
+				if !ok {
+					t.Fatalf("final/%s.json findings is not an array: %v", src, doc)
+				}
+				if len(got) != len(want[src]) || (len(got) > 0 && !reflect.DeepEqual(got, want[src])) {
+					t.Errorf("final/%s.json = %v, payload has %v", src, got, want[src])
+				}
+				total += len(got)
+				for _, x := range got {
+					for _, k := range internalFields {
+						if _, ok := asMap(x)[k]; ok {
+							t.Errorf("final/%s.json finding carries %s", src, k)
+						}
+					}
+				}
+			}
+			if tc.empty && total != 0 {
+				t.Errorf("expected no findings, got %d", total)
+			}
+			if !tc.empty && total == 0 {
+				t.Error("expected findings")
+			}
+			if tc.name == "coordinator file missing" && total != 5 {
+				t.Errorf("all candidates should be kept, got %d", total)
+			}
+		})
+	}
+}
