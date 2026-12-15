@@ -1,9 +1,16 @@
 // Command review-pipeline runs /review:review's passes and plumbing.
 //
+//	review-pipeline init  [--pr-url URL]
 //	review-pipeline start --out-dir D --pr N --model M [--offline]
 //	review-pipeline wait  --out-dir D [--timeout 9m]
+//	review-pipeline end   [--pr-url URL]
 //	review-pipeline run   --out-dir D --pr N --model M [--offline]
 //	review-pipeline prompts|candidates|coordinator-check|payload --out-dir D --pr N
+//
+// init joins or creates the review session for a PR, captures the PR with gh
+// (online), and prints the values later steps pass as literal arguments; end
+// forgets the session. Offline, RB_DIFF, RB_PR_JSON and RB_PR_NUMBER name the
+// PR instead of --pr-url.
 //
 // start launches run detached and returns; wait blocks until it finishes or
 // the timeout passes, so an orchestrator whose tool calls time out can poll.
@@ -29,10 +36,13 @@ func main() {
 
 func cli(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: review-pipeline start|wait|run|prompts|context|candidates|coordinator-check|payload [flags]")
+		fmt.Fprintln(stderr, "usage: review-pipeline init|start|wait|end|run|prompts|context|candidates|coordinator-check|payload [flags]")
 		return 2
 	}
 	cmd := args[0]
+	if cmd == "init" || cmd == "end" {
+		return sessionCLI(cmd, args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfg := runConfig{}

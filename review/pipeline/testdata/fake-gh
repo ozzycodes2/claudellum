@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stands in for gh: prints a canned answer per subcommand and logs each call.
+[ -n "$FAKE_LOG" ] && echo "$*" >> "$FAKE_LOG"
+if [ -n "$FAKE_GH_FAIL" ]; then
+    echo "gh: $FAKE_GH_FAIL" >&2
+    exit 1
+fi
+case "$1 $2 $4" in
+    "pr diff --name-only") echo "src/app.py" ;;
+    "pr diff "*) printf 'diff --git a/src/app.py b/src/app.py\n+x\n' ;;
+    "pr view --json") echo "{\"number\":7,\"fields\":\"$5\"}" ;;
+    *) echo "unexpected: $*" >&2; exit 2 ;;
+esac
