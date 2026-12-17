@@ -1,7 +1,7 @@
 # Fetching mac-ui's live docs
 
 mac-ui (`@vlognow/mac-ui`) is a fast-moving Web Components framework whose repo
-is `$MAC_UI_REF_REPO`, default `vlognow/mac-ui`. Its docs — not this skill — are the
+is named by the `MAC_UI_REF_REPO` environment variable, default `vlognow/mac-ui`. Its docs — not this skill — are the
 authority, so fetch them at HEAD when a PR touches `mac-*` components or
 `docs/adrs/` inside a mac-ui repo. The repo may be private, so use `gh api`
 (WebFetch can't read it).
@@ -11,12 +11,23 @@ authority, so fetch them at HEAD when a PR touches `mac-*` components or
 The repo root `CLAUDE.md` lists the authoritative sources in priority order.
 Fetch it first and follow it:
 
+Find the repo first. `printenv` prints the variable, or exits 1 when it is
+unset — then use `vlognow/mac-ui`:
+
 ```bash
-fetch_macui () {  # $1 = path within the mac-ui repo
-  gh api "repos/${MAC_UI_REF_REPO:-vlognow/mac-ui}/contents/$1" --jq '.content' | base64 -d
-}
-fetch_macui CLAUDE.md
+printenv MAC_UI_REF_REPO
 ```
+
+Then fetch each file raw, with the repo written out in place of
+`<MAC_UI_REF_REPO>` and the path within it in place of `<PATH>`:
+
+```bash
+gh api repos/<MAC_UI_REF_REPO>/contents/CLAUDE.md -H 'Accept: application/vnd.github.raw'
+```
+
+One simple command per file: a session isolated in a worktree refuses shell
+functions, pipes and variable expansion, and the raw media type makes the
+`base64 -d` step unnecessary.
 
 ## Docs that matter for drift/completeness review
 

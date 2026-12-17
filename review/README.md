@@ -140,9 +140,8 @@ opened — CI failures and incoming review comments — and shepherds it to gree
 ```
 
 It baselines the PR, then on each `/loop` tick polls CI + review threads
-(`skills/monitor-pr/scripts/poll-pr.sh`, read-only), appends what it found to the
-findings ledger, and
-calls `/review:fix` to do the editing. **It edits nothing itself** — the division is
+(`skills/monitor-pr/scripts/poll-pr.sh`, read-only on GitHub), appends what it
+found to the findings ledger, and calls `/review:fix` to do the editing. **It edits nothing itself** — the division is
 `monitor-pr` polls and pushes, `fix` fixes. CI failures and the bot's own review
 threads are handled automatically; human comments and nits are reported for your
 decision and never reach `fix` until you agree.
@@ -175,10 +174,23 @@ the record. It never merges or force-pushes — that stays with you.
                               → acknowledges what the push made visible
 ```
 
-Every shell step in the skill is one command with literal arguments, the
-values filled in from what `init` printed. A Claude Code session isolated in a
-worktree refuses compound commands, `$(…)`, pipes and redirection, so session
-setup, PR capture and teardown live in the binary rather than in shell.
+Every shell step in `review`, `fix`, `monitor-pr` and `docs-drift` is one
+command with literal arguments, the values filled in from the `key=value` lines
+an earlier command printed. A Claude Code session isolated in a worktree refuses
+compound commands, `$(…)`, shell variables, pipes and redirection, so what used
+to be shell lives in the scripts instead:
+
+- `review-pipeline init`/`end` set up, capture and forget a review session.
+- `findings_ledger.py init` resolves the PR, its ledger, a run id and a private
+  scratch directory for `fix` and `monitor-pr`; `run` executes the test or build
+  command recorded in the ledger; `push-gate` checks `fix` may push.
+- `pr_threads.py` fetches, replies to and resolves review threads itself.
+- `poll-pr.sh --out` writes the snapshot, with each failing Actions job's log
+  classified, for `findings_ledger.py append --from … --check/--thread`.
+- `docs_inventory.py --pr-url` does standalone `docs-drift`'s setup.
+
+Commit messages, reply bodies and PR comments go in files under the scratch
+directory, written with the Write tool and named by `-F`/`--body-file`.
 
 ## The pipeline binary
 

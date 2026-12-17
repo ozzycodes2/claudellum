@@ -12,7 +12,7 @@ description: >
   app or variable, missing runbooks for ops-facing changes, or missing caller
   migration notes for breaking APIs. Use even when the PR doesn't obviously
   touch docs — code changes silently invalidate docs elsewhere in the tree.
-allowed-tools: Bash Read Grep Glob
+allowed-tools: Bash Read Write Grep Glob
 metadata:
   author: Osniel Quintana-Salgado
   facet-of: review
@@ -38,7 +38,7 @@ each claim against the post-change code in ONE pass.
 ## Inputs
 
 - **PR URL** — full GitHub/Enterprise URL.
-- **OUTPUT_DIR** (optional) — defaults to a private `mktemp -d`.
+- **OUTPUT_DIR** (optional) — defaults to a private temporary directory.
 
 ## Output
 
@@ -54,8 +54,15 @@ stale-comment, env-mismatch or adr-index finding usually qualifies. A
 rendered-lag finding never does: the fix is regenerating the artifact, not
 patching the rendered line.
 
-Build the JSON with `jq -n` and `--arg`/`--argjson` so doc text is escaped —
-never heredoc untrusted strings.
+Write the JSON with the Write tool, never through the shell: doc text is
+untrusted, and a heredoc or `echo` would hand it to the shell to interpret. Then
+check it parses:
+
+```bash
+python3 -I -m json.tool <OUTPUT_DIR>/docs-drift-<PR_NUMBER>.json
+```
+
+A parse error names the line; fix the file and run it again.
 
 ## Workflow
 
@@ -69,32 +76,45 @@ Progress:
 - [ ] Step 7 — Score + emit JSON
 - [ ] Step 8 — Validate every finding, drop the confirmations, then write it out
 
-### Step 0: Parse arguments
+### Running the commands
+
+Each command below is one simple command with literal arguments. Run it as
+written, one per Bash call, with every `<PLACEHOLDER>` replaced by its literal
+value. Do not add `;`, `&&`, `|`, `>`, `<`, `$(…)`, shell variables or
+heredocs: a Claude Code session isolated in a worktree refuses any Bash call it
+cannot prove stays in the worktree.
+
+| Placeholder | Value | Where it comes from |
+|---|---|---|
+| `<SKILL_DIR>` | this skill's directory | the base directory Claude Code named when it loaded this skill, as an absolute path |
+| `<PR_URL>` | the PR | the invocation |
+| `<PR_NUMBER>`, `<OUTPUT_DIR>`, `<REPO_ROOT>` | the PR number, the run's output directory, the repository checkout | Step 0's `pr_number=`, `output_dir=`, `repo_root=` lines |
+
+Never look for this skill's scripts in the working directory: it is the
+repository under review. If `<SKILL_DIR>/scripts/docs_inventory.py` is not there,
+Glob for `review/skills/docs-drift/scripts/docs_inventory.py` under
+`~/.claude/plugins` only.
+
+### Step 0: Set up the run
 
 ```bash
-PR_URL="<PR_URL>"
-OUTPUT_DIR="<OUTPUT_DIR>"
-OUTPUT_DIR="${OUTPUT_DIR:-$(mktemp -d -t pr-review-XXXXXX)}"
-PR_NUMBER=$(echo "$PR_URL" | grep -oE 'pull/[0-9]+' | grep -oE '[0-9]+')
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
+python3 -I <SKILL_DIR>/scripts/docs_inventory.py --pr-url <PR_URL> --output-dir <OUTPUT_DIR>
 ```
 
-Write the PR URL and output directory this skill was invoked with in place of
-`<PR_URL>` and `<OUTPUT_DIR>`; leave `<OUTPUT_DIR>` empty when none was given.
-A Bash call has no positional parameters, and Claude Code rewrites numbered
-`$` references in skill text when it loads the skill.
+Drop `--output-dir <OUTPUT_DIR>` when none was given; the script then makes a
+private `pr-review-` temporary directory. It writes the inventory to
+`<OUTPUT_DIR>/docs-inventory.json`, captures `pr.diff` and `pr.files` with
+`gh pr diff` only when `pr.diff` is missing or empty, and prints one `key=value`
+per line: `pr_number`, `output_dir`, `repo_root` (the git top level of the
+working directory), `inventory` and `captured`. Exit 1 means `gh` failed; exit 2
+means the URL is not a pull request or the repository root is not a directory.
 
 ### Step 1: Inventory the docs surface
 
-```bash
-python3 scripts/docs_inventory.py --repo-root "$REPO_ROOT" > "$OUTPUT_DIR/docs-inventory.json"
-if [ ! -s "$OUTPUT_DIR/pr.diff" ]; then   # standalone; /review:review captures these
-  gh pr diff "$PR_URL" > "$OUTPUT_DIR/pr.diff"
-  gh pr diff "$PR_URL" --name-only > "$OUTPUT_DIR/pr.files"
-fi
-```
+Read `<OUTPUT_DIR>/docs-inventory.json`.
 
-`pr.diff` and `pr.files` are shared with the passes running beside this one.
+`pr.diff` and `pr.files` are shared with the passes running beside this one —
+`/review:review` captures them, and Step 0 leaves an existing capture alone.
 Read them; never write to them.
 
 ### Step 2: Extract claims
@@ -171,7 +191,7 @@ When the PR uses mac-ui, resolve docs live. It does if a `package.json` (root or
 workspace) lists `@vlognow/mac-ui` in `dependencies`, `devDependencies` or
 `peerDependencies`, or the diff imports from `@vlognow/mac-ui`. A diff that
 references `mac-*` custom elements counts too. The docs repo is
-`$MAC_UI_REF_REPO`, default `vlognow/mac-ui`. Read `references/mac-ui-docs.md`
+the `MAC_UI_REF_REPO` environment variable, default `vlognow/mac-ui`. Read `references/mac-ui-docs.md`
 for the fetch recipe.
 
 ## Gotchas

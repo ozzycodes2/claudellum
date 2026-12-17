@@ -72,10 +72,15 @@ proj.do(Rename(proj, res, offset).get_changes(new))
 proj.close()
 ```
 
+Make a directory outside the repository, one per agent, with `mktemp -d`, and
+write the script above to `rope_rename.py` in it with the Write tool. Then run,
+with the printed directory and the worktree's absolute path written out:
+
 ```bash
-TOOLS=$(mktemp -d)   # outside the repository; one per agent
-# write the script above to "$TOOLS/rope_rename.py", then:
-uv run --with rope python -I "$TOOLS/rope_rename.py" "$PWD" orders/store.py get_ord get_order
+uv run --with rope python -I <TOOLS_DIR>/rope_rename.py <WORKTREE_ABS_PATH> orders/store.py get_ord get_order
 ```
+
+Each is one simple command: a session isolated in a worktree refuses `$(…)`,
+shell variables and chained commands.
 
 For a class or attribute, compute the offset of its name instead of `def `.

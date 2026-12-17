@@ -62,31 +62,54 @@ Work happens in the PR's worktree/checkout. If the session isn't already there, 
 out the PR branch first (`gh pr checkout <n>`); prefer running under a worktree from
 `start-session`.
 
+## Running the commands
+
+Each command below is one simple command with literal arguments. Run it as
+written, one per Bash call, with every `<PLACEHOLDER>` replaced by its literal
+value. Do not add `;`, `&&`, `|`, `>`, `<`, `$(…)`, shell variables or
+heredocs, and do not wrap a command in another to save a call. A Claude Code
+session isolated in a worktree refuses any Bash call it cannot prove stays in
+the worktree, and the monitor must run there too. Single-quote a value that
+contains spaces or shell metacharacters. A reply or comment body goes in a file
+under `<SCRATCH_DIR>`, written with the Write tool.
+
+| Placeholder | Value | Where it comes from |
+|---|---|---|
+| `<PLUGIN_ROOT>` | this plugin's directory | the ledger setup below |
+| `<PR_NUMBER>`, `<PR_URL>`, `<REPO>`, `<OWNER>`, `<NAME>` | the PR and its repository | init's `pr_number=`, `pr_url=`, `repo=`, `owner=`, `name=` lines |
+| `<LEDGER>`, `<RUN_ID>`, `<SCRATCH_DIR>` | the ledger, this tick's run id, a private dir for snapshot and message files | init's `ledger=`, `run_id=`, `scratch_dir=` lines |
+| `<ID>`, `<THREAD_ID>`, `<AUTHOR>`, `<SHA>` | a finding, and its thread, author and fix | the ledger |
+| `<CHECK_NAME>` | a failing check's `name` | the poll snapshot |
+
+Run Python as `python3 -I`: the working directory is the PR's checkout, and
+`-I` keeps a module planted there from loading.
+
 ## The ledger and the tracker
 
 ### The ledger — where state lives
 
 The same file `/review:review` writes and `/review:fix` consumes. Resolve its path
-with the plugin script rather than composing it by hand:
+with the plugin script rather than composing it by hand.
+
+`<PLUGIN_ROOT>` is the parent-of-parent of the base directory Claude Code named
+when it loaded this skill: that directory ends in `skills/monitor-pr`, so drop
+those two components. Write the result out as an absolute path, without `..`.
+If `<PLUGIN_ROOT>/scripts/findings_ledger.py` is not there, Glob for
+`review/scripts/findings_ledger.py` under `~/.claude/plugins` only. Never search
+the working directory: it is the **reviewed repository**, not this plugin, so a
+bare `scripts/poll-pr.sh` finds nothing — or worse, finds a same-named script in
+the repo under review.
 
 ```bash
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
-if [ ! -f "$PLUGIN_ROOT/scripts/findings_ledger.py" ]; then
-  PLUGIN_ROOT="$(cd "${CLAUDE_SKILL_DIR:-.}/../.." 2>/dev/null && pwd)"
-fi
-LEDGER_PY="$PLUGIN_ROOT/scripts/findings_ledger.py"
-POLL="$PLUGIN_ROOT/skills/monitor-pr/scripts/poll-pr.sh"
-LEDGER=$(python3 "$LEDGER_PY" path --repo "$REPO" --pr "$PR_NUMBER")
-RUN_ID="monitor-$PR_NUMBER-$(date -u +%Y%m%dT%H%M%SZ)"
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py init --for monitor --pr <PR_NUMBER>
 ```
 
-Both paths are absolute on purpose. The working directory is the **reviewed
-repository**, not this plugin, so a bare `scripts/poll-pr.sh` finds nothing — or
-worse, finds a same-named script in the repo under review.
-
-`LEDGER_PY` holds the path only, and `python3` stays at the call site. Folding the
-interpreter into the variable works in bash and silently breaks in zsh, which does
-not word-split an unquoted expansion.
+With `--repo owner/name`, add `--repo owner/name`. It prints one `key=value` per
+line — `pr_number`, `pr_url`, `repo`, `owner`, `name`, `head_branch`,
+`cross_repo`, `ledger`, `ledger_exists`, `run_id` and `scratch_dir` — and exits 1
+with an `error:` line if `gh` cannot find the PR. Run it at the start of every
+tick: it is one `gh` call, and the run id names the tick. `scratch_dir` is the
+same directory on every tick of one PR.
 
 The ledger holds each finding's status, its `external_ref` (the check or thread it came
 from), and its `resolved_by_sha` once fixed. It sits outside the repository, so it
@@ -121,7 +144,8 @@ last poll: <ts> · last summary: <one line>
 Rows carry no `owner=agent:…` — this skill owns no agents. A finding in flight is
 "with review:fix", and its authoritative status is the ledger's.
 
-Refresh it from `python3 "$LEDGER_PY" show` after each phase. **Delete it when Open is empty
+Refresh it from `python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py show --ledger <LEDGER>`
+after each phase. **Delete it when Open is empty
 and CI is green** — that is the signal the monitor's job is complete. The ledger
 stays: it is the record of what was fixed, what was deferred, and why.
 
@@ -152,27 +176,39 @@ resolvable. This applies to human comments too, whenever their fix actually ship
 
 ### Phase 0 — Start / resume (once)
 
-1. If `.claude/pr-monitor/pr-<n>.md` exists → **resume**: read it, then reconcile
-   against the ledger (`python3 "$LEDGER_PY" show --ledger "$LEDGER" --json`), which is
-   authoritative. Skip re-baselining.
-   Otherwise run `"$POLL" <n> [--repo …]`, write the baseline block, and
-   append every currently-failing check and unresolved actionable thread to the
-   ledger as in Phase 2.
-2. **Check whether a ledger exists.** `/review:review` writes it; a PR that was
-   never reviewed has none, and Phase 2 will create one with `--create`. A created
+1. Run the ledger setup `init` above.
+2. If `.claude/pr-monitor/pr-<n>.md` exists → **resume**: read it, then reconcile
+   against the ledger, which is authoritative. Skip re-baselining.
+
+   ```bash
+   python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py show --ledger <LEDGER> --json
+   ```
+
+   Otherwise take the Phase 1 snapshot, write the baseline block, and append
+   every currently-failing check and unresolved actionable thread to the ledger
+   as in Phase 2.
+3. **Check whether a ledger exists** — init's `ledger_exists=` line.
+   `/review:review` writes it; a PR that was never reviewed has none, and Phase 2
+   will create one with `--create`. A created
    ledger has an **empty `context` block**; `/review:fix` discovers the test setup
    on its first run and records it there. Suggest `/review:review <pr-url>` first
    when the PR has not been reviewed, so its findings are in the ledger before the
    monitor starts.
-3. Announce the monitor is live and the cadence, then begin the loop.
+4. Announce the monitor is live and the cadence, then begin the loop.
 
 ### Phase 1 — Poll (each tick)
 
-Run the read-only snapshot:
+Run init (it names this tick's `<RUN_ID>`), then the read-only snapshot:
 
 ```bash
-"$POLL" <n> [--repo owner/name]     # JSON: checks, threads{bot,human}, reviewDecision, mergeStateStatus
+<PLUGIN_ROOT>/skills/monitor-pr/scripts/poll-pr.sh <PR_NUMBER> --repo <REPO> --out <SCRATCH_DIR>/poll.json
 ```
+
+It prints the snapshot as JSON — `checks` (`failing`, `pending`, `passing`),
+`threads` (`bot`, `human`), `issue_comments`, `reviewDecision`,
+`mergeStateStatus` — and writes the same JSON to `poll.json` for Phase 2. A
+failing GitHub Actions check carries `classification`, the classified failed-step
+log, when its log could be read.
 
 Diff against the ledger. New failing checks and newly-unresolved threads become
 findings to append in Phase 2; checks that went green and threads now
@@ -190,22 +226,24 @@ the poll found into ledger entries and calls the fixer.
 return path to GitHub. Dedupe is the ledger's job — an unresolved thread re-polled
 every tick appends once.
 
-A failing CI check, piped from the classifier
-(`scripts/review_formatter.py`'s `classify_ci_failure`):
+A failing CI check, selected by name from the snapshot. Its payload is the
+check's `classification` (from `scripts/review_formatter.py`'s
+`classify_ci_failure`), or a generic "CI check failed" finding when the log
+could not be classified:
 
 ```bash
-printf '%s' "$CI_JSON" | python3 "$LEDGER_PY" append --ledger "$LEDGER" --source ci \
-  --create --pr-url "$PR_URL"
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py append --ledger <LEDGER> --source ci --from <SCRATCH_DIR>/poll.json --check '<CHECK_NAME>' --create --pr-url <PR_URL>
 ```
 
-An unresolved review thread, from the `threads` array `poll-pr.sh` already returns:
+An unresolved review thread, selected by its `id` from the snapshot's `threads`:
 
 ```bash
-printf '%s' "$THREADS_JSON" | python3 "$LEDGER_PY" append --ledger "$LEDGER" \
-  --source review-thread --create --pr-url "$PR_URL"
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py append --ledger <LEDGER> --source review-thread --from <SCRATCH_DIR>/poll.json --thread <THREAD_ID> --create --pr-url <PR_URL>
 ```
 
-`--create` is a no-op once the ledger exists, so both commands are safe every tick.
+Repeat `--check` or `--thread` to append several in one command. An unknown name
+or id exits non-zero and appends nothing. `--create` is a no-op once the ledger
+exists, so both commands are safe every tick.
 
 **Gated findings are never appended.** A human comment or a nit in default mode
 stays out of the ledger entirely — appending it would hand `/review:fix` work the
@@ -233,7 +271,7 @@ set just appended plus anything an earlier tick could not finish.
 **3. Read the result back.**
 
 ```bash
-python3 "$LEDGER_PY" show --ledger "$LEDGER" --status committed,deferred --json
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py show --ledger <LEDGER> --status committed,deferred --json
 ```
 
 Each `committed` finding carries `resolved_by_sha`; each `deferred` one carries
@@ -252,8 +290,10 @@ yet, so CI has not re-run and no thread can honestly be resolved.
 0. **Push the head branch.**
 
    ```bash
-   git -C "$WORKTREE" push origin HEAD
+   git push origin HEAD
    ```
+
+   Run it from the PR's worktree, which is the session's working directory.
 
    Never `--force`, never `--force-with-lease`, never a refspec naming the default
    branch. A rejected push means the remote moved: pull with rebase off, inspect,
@@ -275,26 +315,34 @@ yet, so CI has not re-run and no thread can honestly be resolved.
    acknowledgement the same way:
 
    ```bash
-   python3 "$LEDGER_PY" ack --ledger "$LEDGER" --id <ID> --thread <thread_id> \
-     --action reply+resolve --run "$RUN_ID"
+   python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py ack --ledger <LEDGER> --id <ID> --thread <THREAD_ID> --action reply+resolve --run <RUN_ID>
    ```
+
+   Use the `--action` that matches what was done: `resolve`, `reply`, or
+   `reply+resolve`.
 
    A **deferred** finding gets a reply stating the decision it needs, and the
    thread stays **open**. Resolving it would hide the one finding that most needs
    a human.
-   - **Inline / resolvable review thread** → resolve it:
+   - **Inline / resolvable review thread** → resolve it. It prints
+     `resolved=true` or `resolved=false`:
      ```bash
-     gh api graphql -f query='mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ isResolved } } }' -F id="<threadId>"
+     python3 -I <PLUGIN_ROOT>/scripts/pr_threads.py resolve --thread <THREAD_ID>
      ```
    - **Not inline / not resolvable** (a PR-level issue comment, or any comment with no
      resolve handle) → reply with a **new comment that @-mentions the original author**
-     and points at the fix:
+     and points at the fix. Write the body — `@<AUTHOR> addressed in <SHA> — <one
+     line of what changed>.` — to `<SCRATCH_DIR>/comment-<ID>.md` with the Write
+     tool, then:
      ```bash
-     gh pr comment <n> --body "@<author> addressed in <sha> — <one-line of what changed>."
+     gh pr comment <PR_NUMBER> --repo <REPO> --body-file <SCRATCH_DIR>/comment-<ID>.md
      ```
-     To reply *inside* an existing review thread instead of at PR level:
+     To reply *inside* an existing review thread instead of at PR level, write the
+     same body to `<SCRATCH_DIR>/reply-<ID>.md` and post it to the thread. It
+     prints `url=` and `resolved=` lines; add `--resolve` to resolve the thread in
+     the same command:
      ```bash
-     gh api repos/<owner>/<repo>/pulls/<n>/comments/<comment-id>/replies -f body="@<author> addressed in <sha> — …"
+     python3 -I <PLUGIN_ROOT>/scripts/pr_threads.py reply --thread <THREAD_ID> --body-file <SCRATCH_DIR>/reply-<ID>.md
      ```
 3. Let CI re-run; the next poll confirms green or surfaces a follow-up failure.
 
@@ -305,12 +353,16 @@ remain:
 
 - Post/keep a short summary: what was fixed, what was pushed, what still needs the user
   (gated items, deferrals from `/review:fix`, merge).
-- **Delete the tracker** `.claude/pr-monitor/pr-<n>.md`. **Keep the ledger** — it
-  records what was fixed and what was deferred, and a reopened PR resumes from it.
+- **Delete the tracker**. **Keep the ledger** — it records what was fixed and
+  what was deferred, and a reopened PR resumes from it.
+
+  ```bash
+  rm .claude/pr-monitor/pr-<PR_NUMBER>.md
+  ```
 - Release the fixer's lock if a killed run left one:
 
   ```bash
-  python3 "$LEDGER_PY" unlock --ledger "$LEDGER"
+  python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py unlock --ledger <LEDGER>
   ```
 - Stop scheduling further ticks. If `mergeStateStatus` is `BLOCKED` only on approval,
   say so — do not attempt the merge.
@@ -338,11 +390,11 @@ Always pass the same `/monitor-pr <n>` prompt back so the next firing repeats th
 - **Deferred tools.** `ScheduleWakeup` is native. If you track in-flight work with
   `TaskCreate`/`TaskUpdate`, the **ledger** stays the source of truth (it survives
   compaction; task state may not).
-- **`poll-pr.sh` mutates nothing.** It only reads. Appending, pushing, and thread
+- **`poll-pr.sh` mutates nothing on GitHub.** It only reads; `--out` writes the local snapshot file. Appending, pushing, and thread
   resolution are your job, per the matrix; editing and committing are not.
 - **Bot detection.** The script flags authors containing `claude-code-action` or ending
   `[bot]` as bots. If this repo's Claude reviewer uses a different login, pass it via
-  `CLAUDE_BOT=<substring>`.
+  `--bot <substring>` to `poll-pr.sh`.
 - **Don't append outdated threads.** `isOutdated: true` usually means the code moved
   on; verify before spending a fix run on it.
 - **The fixer needs a clean tree**, and hard-stops on edits it cannot attribute to

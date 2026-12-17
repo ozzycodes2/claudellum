@@ -36,37 +36,77 @@ Under `monitor-pr` the push stays with the caller, which passes `--no-push`.
                                    (what monitor-pr passes — it owns the push)
 ```
 
-With no argument, infer the PR from the current branch (`gh pr view --json
-number`). There is no `--only` or `--severity` flag: the scope is every open
-finding. Selection is `status == "open"`, which also lets `monitor-pr` process
-just the findings appended since its last tick.
+With no argument, Step 0 uses the current branch's PR. There is no `--only` or
+`--severity` flag: the scope is every open finding. Selection is
+`status == "open"`, which also lets `monitor-pr` process just the findings
+appended since its last tick.
+
+## Running the commands
+
+Each command below is one simple command with literal arguments. Run it as
+written, one per Bash call, with every `<PLACEHOLDER>` replaced by its literal
+value. Do not add `;`, `&&`, `|`, `>`, `<`, `$(…)`, shell variables or
+heredocs, and do not wrap a command in another to save a call. A Claude Code
+session isolated in a worktree refuses any Bash call it cannot prove stays in
+the worktree, and this skill must run there too. Single-quote a value that
+contains spaces or shell metacharacters.
+
+Text with more than one line — a commit message, a reply — goes in a file under
+`<SCRATCH_DIR>`, written with the Write tool, and the command names the file.
+`<SCRATCH_DIR>` is outside the repository, so those files never dirty the tree.
+
+| Placeholder | Value | Where it comes from |
+|---|---|---|
+| `<PLUGIN_ROOT>` | this plugin's directory | Step 0 |
+| `<PR>` | the PR number or URL this skill was invoked with | the invocation |
+| `<PR_NUMBER>`, `<PR_URL>` | the PR | init's `pr_number=`, `pr_url=` lines |
+| `<HEAD_BRANCH>`, `<CROSS_REPO>` | the PR's head branch; whether it comes from a fork | init's `head_branch=`, `cross_repo=` lines |
+| `<LEDGER>` | the findings ledger | init's `ledger=` line |
+| `<RUN_ID>` | this run's id | init's `run_id=` line |
+| `<SCRATCH_DIR>` | a private dir for message files | init's `scratch_dir=` line |
+| `<ID>` | a finding id, e.g. `F003` | the ledger |
+| `<SHA>` | a commit | `git rev-parse HEAD` after the commit |
+| `<THREAD_ID>`, `<REPLY_URL>` | a review thread; the reply posted in it | Step 7.2's `matched`; `reply`'s `url=` line |
+
+Run Python as `python3 -I`: the working directory is the PR's checkout, and
+`-I` keeps a module planted there from loading.
 
 ## Step 0: Resolve the ledger
 
-```bash
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
-if [ ! -f "$PLUGIN_ROOT/scripts/findings_ledger.py" ]; then
-  PLUGIN_ROOT="$(cd "${CLAUDE_SKILL_DIR:-.}/../.." 2>/dev/null && pwd)"
-fi
-LEDGER_PY="$PLUGIN_ROOT/scripts/findings_ledger.py"
+`<PLUGIN_ROOT>` is the parent-of-parent of the base directory Claude Code named
+when it loaded this skill: that directory ends in `skills/fix`, so drop those
+two components. Write the result out as an absolute path, without `..`. If
+`<PLUGIN_ROOT>/scripts/findings_ledger.py` is not there, Glob for
+`review/scripts/findings_ledger.py` under `~/.claude/plugins` only and use that
+plugin's directory. Never search the working directory: the repo under review
+could plant a script there.
 
-PR_NUMBER="<PR_NUMBER>"
-PR_NUMBER="${PR_NUMBER:-$(gh pr view --json number -q .number)}"
-LEDGER=$(python3 "$LEDGER_PY" path \
-  --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)" --pr "$PR_NUMBER")
-RUN_ID="fix-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+```bash
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py init --for fix --pr <PR>
 ```
 
-Write the PR number this skill was invoked with in place of `<PR_NUMBER>`, or
-leave it empty to use the current branch's PR. A Bash call has no positional
-parameters, and Claude Code rewrites numbered `$` references in skill text when
-it loads the skill.
+With no PR argument, drop `--pr <PR>` and `init` asks `gh` for the current
+branch's PR. With `--repo owner/name`, add `--repo owner/name`. It prints one
+`key=value` per line:
 
-`LEDGER_PY` is a path, and `python3` stays at the call site. Folding the
-interpreter into the variable works in bash and silently breaks in zsh, which does
-not word-split an unquoted expansion.
+```text
+pr_number=123
+pr_url=https://github.com/acme/widgets/pull/123
+repo=acme/widgets
+owner=acme
+name=widgets
+head_branch=feat-retry
+cross_repo=false
+ledger=/Users/me/.claude/review-findings/acme__widgets/pr-123.json
+ledger_exists=true
+run_id=fix-20261217T120000Z-4242
+scratch_dir=/var/folders/xy/T/review-acme__widgets-pr-123
+```
 
-If the ledger is missing:
+Keep these lines: every later step quotes them. If `init` exits 1, report its
+`error:` line and stop.
+
+If `ledger_exists=false`:
 
 > No findings ledger for PR #\<N>. Run `/review:review <url>` first.
 
@@ -79,8 +119,10 @@ are exactly the fields that select a strategy.
 ### 1.1 Take the lock
 
 ```bash
-python3 "$LEDGER_PY" lock --ledger "$LEDGER" --run "$RUN_ID"   # add --force to break a stale lock
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py lock --ledger <LEDGER> --run <RUN_ID>
 ```
+
+Add `--force` only when the user passed `--force`, to break a stale lock.
 
 One `fix` run per ledger, for the same reason `monitor-pr` allows one monitor per
 PR: two runs on one branch means double commits and interleaved edits. A lock
@@ -90,10 +132,12 @@ older than two hours is stale — report it and offer `--force`.
 
 The ledger records what a previous run *believed*. Verify it:
 
-- For each `committed` finding, `git cat-file -e <sha>^{commit}`. A sha that no
-  longer exists (branch reset, worktree swap) demotes the finding to `open`.
-- For each `claimed` or `applied` finding, check `git status --porcelain` for its
-  recorded files — a previous run died mid-flight.
+- For each `committed` finding, run `git cat-file -e '<SHA>^{commit}'`; exit 0
+  means the commit exists. A sha that no longer exists (branch reset, worktree
+  swap) demotes the finding to `open`.
+- For each `claimed` or `applied` finding, check
+  `git status --porcelain --untracked-files=all` for its recorded files — a
+  previous run died mid-flight.
 - **Hard stop if the tree is dirty with edits `fix` cannot attribute** to a
   finding in the ledger. Report the paths and ask. Never `git stash`, never
   `git restore` a path you did not write.
@@ -126,21 +170,28 @@ it cannot confirm locally; say which in `safety_notes`. Record it so later runs
 and `monitor-pr` ticks reuse it:
 
 ```bash
-python3 "$LEDGER_PY" set-context --ledger "$LEDGER" --json \
-  '{"test_setup": {"test_command": "<cmd>", "can_run_safely": true, "safety_notes": "<why not, if false>"},
-    "build_system": {"commands": {"test": "<cmd>", "lint": "<cmd>"}}}'
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py set-context --ledger <LEDGER> --json '{"test_setup": {"test_command": "<cmd>", "can_run_safely": true, "safety_notes": "<why not, if false>"}, "build_system": {"commands": {"test": "<cmd>", "lint": "<cmd>"}}}'
 ```
+
+Keep the JSON on that one line. When a value contains a single quote, write the
+same JSON with the Write tool to `<SCRATCH_DIR>/context.json` and pass
+`--json-file <SCRATCH_DIR>/context.json` in place of `--json '…'`.
 
 `set-context` replaces each top-level key it is given. A ledger may already hold
 a `build_system` with `type`, `files`, or `install`, so read `context.build_system`
 first and merge the discovered `commands` into it before recording.
 
-Then continue to the baseline.
+Then continue to the baseline:
 
 ```bash
-# only when context.test_setup.can_run_safely is true
-<context.test_setup.test_command>
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py run --ledger <LEDGER> --name test
 ```
+
+`run` executes `context.test_setup.test_command` in the working directory and
+exits with its status, so a compound command such as `cd api && make test`
+works even though this session could not run it directly. It exits 3 without
+running anything when `can_run_safely` is not true, and 2 when no command is
+recorded. Set the Bash tool's `timeout` to cover the suite, up to `600000`.
 
 **You cannot refactor on red.** If the baseline fails, nothing afterwards can
 distinguish breakage this run caused from breakage it inherited. On a red
@@ -153,7 +204,7 @@ Where `can_run_safely` is false there is no baseline and no iteration loop; see
 ## Step 2: Route every open finding
 
 ```bash
-python3 "$LEDGER_PY" show --ledger "$LEDGER" --status open --json
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py show --ledger <LEDGER> --status open --json
 ```
 
 Read `references/strategy-routing.md` and assign each finding exactly one
@@ -240,6 +291,12 @@ In order: a command named literally in `remedy`; an entry in
 artifact. None resolves → **S6** `no-regen-command`. Commit only the generator's
 output, and prove idempotence by running it twice (`git diff --exit-code` clean).
 
+Run a recipe recorded in `context.build_system.commands` as
+`python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py run --ledger <LEDGER> --name <recipe>`.
+A command from `remedy` or the task runner that is one simple command runs as
+written; a compound one is recorded under `build_system.commands` with
+`set-context` first, merged as in Step 1.4, and then run by name.
+
 ### S0 — run the repo's formatter, not a reported diff
 
 A formatting finding may arrive with a diff attached — from a linter the security
@@ -248,11 +305,23 @@ exists, discard the diff, and run `context.build_system.commands.lint` autofix:
 the tool is authoritative and a review-time diff is stale by now. One batch
 commit. No lint command → **S6** `no-lint-command`.
 
+```bash
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py run --ledger <LEDGER> --name lint
+```
+
+That runs the recorded `lint` command as is. When it only checks, run the
+linter's fix mode instead, as one simple command, or record it under
+`build_system.commands` and run it by name.
+
 ## Step 5: Commit per finding, verify per partition
 
 Agents never run the suite. As each agent reports `applied`, commit its finding
-as reported. After a partition's last commit, run
-`context.test_setup.test_command` once.
+as reported. After a partition's last commit, run the suite once, as in Step
+1.4:
+
+```bash
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py run --ledger <LEDGER> --name test
+```
 
 Verifying per finding costs one suite run per finding; verifying per partition
 costs one per partition. On a suite that takes minutes — which is most of them —
@@ -263,6 +332,10 @@ information it buys is recoverable: a red partition is a handful of commits, and
 **When the partition goes red:**
 
 1. `git bisect` across the partition's commits, using the suite as the test.
+   One command per call: `git bisect start <BAD_SHA> <GOOD_SHA>`, where good is
+   the commit before the partition's first, then
+   `git bisect run python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py run --ledger <LEDGER> --name test`,
+   then `git bisect reset` once it names the first bad commit.
 2. Re-dispatch that finding with the failure output attached. Adjust the change,
    never the test's expectations unless the finding is about the test.
    **Do not revert. Do not commit a WIP. Do not defer.**
@@ -280,18 +353,32 @@ on it.** Never silently defer it and never move on as though it were handled.
 No runnable suite (`context.test_setup.can_run_safely` is false) → commit as
 reported and say so in the Step 8 report; CI is the verification.
 
-Commit per `shared/fix-contract.md` — headline, body, preservation line, trailer
-— then record it:
+Commit per `shared/fix-contract.md` — headline, body, preservation line, trailer.
+Write the whole message with the Write tool to `<SCRATCH_DIR>/commit-<ID>.txt`,
+stage exactly the paths the agent reported, and commit from the file:
 
 ```bash
-python3 "$LEDGER_PY" resolve --ledger "$LEDGER" --id <ID> --sha "$(git rev-parse HEAD)" --strategy S1
+git add -- <path> <path>
+```
+
+```bash
+git commit -F <SCRATCH_DIR>/commit-<ID>.txt
+```
+
+Then read the new commit's sha and record it:
+
+```bash
+git rev-parse HEAD
+```
+
+```bash
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py resolve --ledger <LEDGER> --id <ID> --sha <SHA> --strategy S1
 ```
 
 ## Step 6: Record deferrals
 
 ```bash
-python3 "$LEDGER_PY" defer --ledger "$LEDGER" --id <ID> --reason <reason> \
-  --decision "<the one-sentence question a human must answer>" --run "$RUN_ID"
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py defer --ledger <LEDGER> --id <ID> --reason <reason> --decision '<the one-sentence question a human must answer>' --run <RUN_ID>
 ```
 
 A deferred finding gets **no edit and no commit**, keeps its original severity,
@@ -319,6 +406,8 @@ Push only when **all** of these hold:
 - The tree is clean: `git status --porcelain` is empty apart from the
   `.claude/pr-monitor/pr-*.md` exemption from Step 1.2.
 
+The first is yours to judge. `push-gate` in 6.5.2 checks the other two.
+
 Deferrals do **not** block the push. A deferral produced no commit, so the
 pushed branch is exactly the verified work.
 
@@ -330,13 +419,17 @@ available.
 ### 6.5.2 Push
 
 ```bash
-HEAD_BRANCH=$(gh pr view "$PR_NUMBER" --json headRefName -q .headRefName)
-CROSS_REPO=$(gh pr view "$PR_NUMBER" --json isCrossRepository -q .isCrossRepository)
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py push-gate --ledger <LEDGER> --head-branch <HEAD_BRANCH> --cross-repo <CROSS_REPO>
+```
 
-test "$(git rev-parse --abbrev-ref HEAD)" = "$HEAD_BRANCH"   # refuse otherwise
-test "$CROSS_REPO" = "false"                                  # refuse otherwise
+`push-gate` checks that `HEAD` is the PR's head branch, that the PR is not from
+a fork, that the tree is clean apart from the tracker, and that no finding is
+still `claimed` or `applied`. It prints `push=ok` and exits 0, or prints
+`push=refused` with one `reason=` line per failed check and exits 1. Only on
+`push=ok`:
 
-git push origin "HEAD:refs/heads/$HEAD_BRANCH"
+```bash
+git push origin HEAD:refs/heads/<HEAD_BRANCH>
 ```
 
 Checked out somewhere other than the PR's head branch, or the PR comes from a
@@ -364,9 +457,16 @@ thread when the work is actually on the PR.
 ### 7.1 Only acknowledge what the PR can show
 
 ```bash
-git fetch origin "$HEAD_BRANCH" --quiet
-git merge-base --is-ancestor <sha> "origin/$HEAD_BRANCH"   # per committed finding
+git fetch origin <HEAD_BRANCH> --quiet
 ```
+
+Then, once per committed finding, with its `resolved_by_sha`:
+
+```bash
+git merge-base --is-ancestor <SHA> origin/<HEAD_BRANCH>
+```
+
+Exit 0 means the commit is on the remote; exit 1 means it is not.
 
 **A thread is resolved only when its commit is on the remote.** Run the check
 even on a run that just pushed — it is what catches a partial push, a rejected
@@ -391,23 +491,11 @@ see the commit.
 ### 7.2 Map findings to threads
 
 ```bash
-gh api graphql -f query='
-query($owner:String!,$repo:String!,$pr:Int!){
-  repository(owner:$owner,name:$repo){
-    pullRequest(number:$pr){
-      reviewThreads(first:100){
-        nodes{
-          id isResolved isOutdated
-          comments(first:1){ nodes{ databaseId author{login} path line originalLine body } }
-        }
-      }
-    }
-  }
-}' -F owner="$OWNER" -F repo="$NAME" -F pr="$PR_NUMBER" \
-  | python3 "$PLUGIN_ROOT/scripts/pr_threads.py" match --ledger "$LEDGER" --threads - --json
+python3 -I <PLUGIN_ROOT>/scripts/pr_threads.py match --ledger <LEDGER> --pr-url <PR_URL> --json
 ```
 
-The script attributes a thread to `/review:review` by the Conventional Comments
+`--pr-url` makes the script fetch the PR's review threads with `gh` itself. It
+attributes a thread to `/review:review` by the Conventional Comments
 marker its comments lead with (`**issue (blocking):** …`), so it works whichever
 account posted the review. It pairs a thread with a finding on same-file plus
 same-line or same-title, and returns `matched`, `ambiguous`,
@@ -427,13 +515,19 @@ failures and architectural findings — and are not a gap.
 Per `matched` entry, reply first. If the reply fails, do not resolve: a resolved
 thread with no explanation is worse than an unresolved one.
 
+Write the reply with the Write tool to `<SCRATCH_DIR>/reply-<ID>.md`, then post
+it. For `action: reply+resolve`:
+
 ```bash
-gh api graphql -f query='mutation($t:ID!,$b:String!){
-  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t, body:$b}){
-    comment{ url }
-  }
-}' -F t="<thread_id>" -F b="<body>"
+python3 -I <PLUGIN_ROOT>/scripts/pr_threads.py reply --thread <THREAD_ID> --body-file <SCRATCH_DIR>/reply-<ID>.md --resolve
 ```
+
+For `action: reply`, the same command without `--resolve`.
+
+It prints `url=<REPLY_URL>`, and with `--resolve` then `resolved=true`. The
+script resolves only after the reply is posted: exit 1 with no `url=` line
+means nothing was posted and nothing resolved; exit 1 after a `url=` line and
+`resolved=false` means the reply landed but the thread is still open.
 
 **Committed** — one line of what changed, and the sha:
 
@@ -445,15 +539,7 @@ gh api graphql -f query='mutation($t:ID!,$b:String!){
 > Not fixed — this needs a decision first: outbox table, CDC, or accept the
 > window? Each changes the failure mode, so picking one here would be a guess.
 
-Then resolve, for `action: reply+resolve` only:
-
-```bash
-gh api graphql -f query='mutation($id:ID!){
-  resolveReviewThread(input:{threadId:$id}){ thread{ isResolved } }
-}' -F id="<thread_id>"
-```
-
-Never resolve a `reply` action. A deferral is the one finding that most needs a
+Resolve for `action: reply+resolve` only. Never resolve a `reply` action. A deferral is the one finding that most needs a
 human to see it, and resolving it hides it.
 
 Write the reply from the diff and the finding, not from this run's shape. No
@@ -463,9 +549,11 @@ not this skill's output. `F012` means nothing to them.
 ### 7.4 Record it
 
 ```bash
-python3 "$LEDGER_PY" ack --ledger "$LEDGER" --id <ID> --thread <thread_id> \
-  --action reply+resolve --url "<reply url>" --run "$RUN_ID"
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py ack --ledger <LEDGER> --id <ID> --thread <THREAD_ID> --action reply+resolve --url <REPLY_URL> --run <RUN_ID>
 ```
+
+Record `--action reply` for a reply that was not resolved, including a
+`reply+resolve` whose resolve failed.
 
 Idempotent per `(finding, thread)`, and the matcher skips anything already
 recorded. That is what stops a re-run — or a `monitor-pr` tick after a manual
@@ -514,7 +602,11 @@ from origin/<branch>>. <n> commit(s) on <branch>, ahead of origin.
 Push, then `/review:fix <N> --ack-only`.
 ```
 
-Then `python3 "$LEDGER_PY" unlock --ledger "$LEDGER"`.
+Then release the lock:
+
+```bash
+python3 -I <PLUGIN_ROOT>/scripts/findings_ledger.py unlock --ledger <LEDGER>
+```
 
 Make the deferral count prominent. A run that defers most of its findings has
 mis-routed them, and that has to be visible rather than buried.
@@ -530,7 +622,12 @@ run that dies holding the lock blocks the next one for two hours.
 
 `--post-deferred` posts one PR-level comment listing deferrals that had **no
 thread to reply to**. Deferrals with a thread are answered in Step 7.3 instead,
-where the reviewer who raised them is actually looking. Off by default.
+where the reviewer who raised them is actually looking. Off by default. Write
+the comment to `<SCRATCH_DIR>/deferred.md`, then:
+
+```bash
+gh pr comment <PR_NUMBER> --body-file <SCRATCH_DIR>/deferred.md
+```
 
 ## Deny-list
 
