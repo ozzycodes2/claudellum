@@ -31,6 +31,14 @@ jobs:
         run: make -C review/pipeline test
       - name: Python tests
         run: python3 -m unittest discover -s review/tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Progress pane validate and tests
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude plugin validate review
+          claude plugin test review
 
   release:
     if: >-

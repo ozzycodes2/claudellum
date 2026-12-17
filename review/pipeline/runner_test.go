@@ -83,6 +83,36 @@ func TestRunRecordsEveryPassAndThePayload(t *testing.T) {
 	}
 }
 
+// The progress pane (hooks/progress.tsx) maps these stage names onto its
+// diagram and seeds its pass rows from the passes stage's list; changing
+// either here means changing the pane too.
+func TestStagesAndPassListForTheProgressPane(t *testing.T) {
+	cfg := runCfg(t)
+	var stages []string
+	var listed []statusPass
+	record := func(s string, ps ...statusPass) {
+		stages = append(stages, s)
+		if len(ps) > 0 {
+			listed = ps
+		}
+	}
+	if _, _, err := runOne(cfg, true, record); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stages, " "); got != "prompts passes candidates coordinator judge" {
+		t.Errorf("stages = %s", got)
+	}
+	var names []string
+	for _, p := range listed {
+		names = append(names, p.Name+"/"+p.Model)
+	}
+	want := "panelist-1-logic/sonnet panelist-2-contracts/sonnet panelist-3-reliability/sonnet " +
+		"panelist-4-security/sonnet panelist-5-tests/sonnet docs-drift/haiku conventions/sonnet"
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("passes = %s", got)
+	}
+}
+
 func readInto(path string, v any) error {
 	b, err := os.ReadFile(path)
 	if err != nil {

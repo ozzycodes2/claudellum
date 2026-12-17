@@ -192,6 +192,28 @@ to be shell lives in the scripts instead:
 Commit messages, reply bodies and PR comments go in files under the scratch
 directory, written with the Write tool and named by `-F`/`--body-file`.
 
+## Progress pane
+
+An optional pane beside the chat draws `/review:review` as a diagram while it
+runs: each stage with its duration, the seven passes as they finish, and
+whether the coordinator and judge ran or were skipped.
+
+It is off by default. Turn on **Review progress pane** for the `review` plugin
+in `/config`; the change applies at once, with no restart. Off, it hooks
+nothing a review passes through.
+
+- The pane opens when a review starts. `/review-progress` reopens it, and
+  `/review-progress demo` plays a simulated run.
+- It follows the skill's own commands, then, once `review-pipeline start`
+  names the session directory, the files the pipeline writes there each
+  second: `run-status.json` for the stage and the pass list, and
+  `sessions/<pass>.json` as each pass finishes.
+- A PR split into windows shows a window count instead of per-pass rows.
+
+The pane is a hooks module, `hooks/progress.tsx`. Changing a stage name or a
+`run-status.json` field in `pipeline/runner.go` changes what it shows;
+`TestStagesAndPassListForTheProgressPane` fails when either moves.
+
 ## The pipeline binary
 
 `scripts/review-pipeline` is a launcher that resolves a binary matching the
