@@ -11,7 +11,8 @@ description: >-
   (`.worktreeinclude` copies, symlinked node_modules) and whether its `.env` still
   points at the main checkout's stack. If the argument is a JIRA key (e.g.
   ABC-123, PROJ-1505), also loads that story with the Atlassian CLI (`acli`) when
-  available and summarizes the implementation ask. Also renames the session to the
+  available, summarizes the implementation ask, assigns the ticket to the user and
+  moves it to In Progress. Also renames the session to the
   argument (the same effect as `/rename <NAME>`) so it's easy to find in `/resume`,
   and recalls the project's focus and lessons from trivia and Hindsight via
   session-mgmt:recall-focus. Then stops and waits — it sets up the workspace and context, it does not implement.
@@ -45,8 +46,11 @@ user types another word.
    EnterWorktree derives the branch as `worktree-<NAME>` — that prefix is the tool's, not
    yours to add or strip. Report the branch it actually created; do not claim `<NAME>`.
 3. **Load context, don't act.** Create the worktree, load the story if there is one,
-   report, then **stop and wait**. Do not read the codebase for an implementation plan,
-   do not write code, do not enter plan mode — unless the user asks next.
+   claim it (Phase 3.2), report, then **stop and wait**. Do not read the codebase for an
+   implementation plan, do not write code, do not enter plan mode — unless the user asks
+   next. Claiming the ticket is the one write this skill makes: typing
+   `/start-session <KEY>` is the user's go-ahead for both the assign and the transition,
+   so do not ask again.
 4. **Degrade gracefully.** JIRA loading is a bonus, not a gate. If the argument isn't a
    ticket, or `acli` is missing or unauthenticated, skip that step with a one-line note
    and still deliver the worktree.
@@ -213,6 +217,32 @@ All read-only. Do not run `docker`, `just migrate`, or any stack command to dete
    - **Acceptance criteria** if present, as a short checklist.
    - Notable links (design, parent epic, blocked-by) if any.
 
+### Phase 3.2 — Claim the ticket (only if Phase 3 loaded it)
+
+Assign the ticket to the user and move it to In Progress. Use the `status` and
+`assignee` from Phase 3's payload to decide what to run:
+
+- **`status.statusCategory.key` is `done`** → claim nothing. A closed ticket is more
+  likely a typo'd key than work to reopen; flag it in the report and let the user decide.
+- **Otherwise**, issue these as two separate, parallel Bash calls (Principle 6):
+
+  ```bash
+  acli jira workitem assign --key <KEY> --assignee "@me" --yes
+  ```
+
+  ```bash
+  acli jira workitem transition --key <KEY> --status "In Progress" --yes
+  ```
+
+  Skip the transition when `status.name` is already `In Progress`. Run the assign even
+  when the ticket already belongs to the user; it is idempotent. When it belonged to
+  someone else, name the previous assignee in the report — reassigning a colleague's
+  ticket is worth a line.
+
+A failure here is a one-line note, never a stop. The usual one is a workflow with no
+transition to a status named `In Progress` from the current status; report acli's
+error verbatim and leave the status alone. Do not try other status names.
+
 ### Phase 3.5 — Recall project memory
 
 Invoke `session-mgmt:recall-focus` with the Skill tool, in the new worktree, and run
@@ -244,7 +274,9 @@ This is the *only* narration Phases 0-3.5 produce. Print a short summary, then w
   checkout's stack — the exact port-allocation command to run before anything else. Put
   this above the handoff line. It is the one item that, if missed, sends `just migrate` or
   `just test` at the wrong database.
-- If a ticket was loaded: the story summary and implementation ask from Phase 3.
+- If a ticket was loaded: the story summary and implementation ask from Phase 3, and
+  one line on the claim from Phase 3.2 — assigned to you (previously <name>, if it
+  changed hands), status moved from <old> to In Progress, or why either was skipped.
 - If not a ticket, or JIRA skipped: say so in one line.
 - Recalled memory, from Phase 3.5: the current focus in a sentence or two and the lessons
   that bear on it, each marked "(trivia)" or "(Hindsight)", with any disagreement named.
@@ -265,6 +297,9 @@ end-to-end without prompts, add to `permissions.allow`:
 - `EnterWorktree`, `ExitWorktree` — the worktree lifecycle tools Phase 2 calls directly.
 - `ToolSearch` — loads deferred tools (`EnterWorktree`); read-only.
 - `Bash(acli jira workitem view *)` — Phase 3's story fetch; read-only.
+- `Bash(acli jira workitem assign --key * --assignee "@me" --yes)`,
+  `Bash(acli jira workitem transition --key * --status "In Progress" --yes)` — Phase
+  3.2's claim. Both write to JIRA.
 - `Bash(git rev-parse *)`, `Bash(git worktree list)` — Phase 1's read-only preconditions
   (covered already if you blanket-allow `Bash(git *)`).
 - `Bash(cat *)`, `Bash(ls *)`, `Bash(just *)` — Phase 2.6's probe of the inherited

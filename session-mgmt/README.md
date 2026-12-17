@@ -8,7 +8,8 @@ Manage the lifecycle of a Claude Code working session — open one cleanly with
   follows into the worktree — no `cd` flood), places it under `.claude/worktrees/`,
   reports what untracked state the worktree inherited and whether it has a stack of its
   own, and if the name is a JIRA key (e.g. `ABC-123`) loads that story with the Atlassian
-  CLI (`acli`) and summarizes the implementation ask, and runs `recall-focus`'s recall
+  CLI (`acli`), summarizes the implementation ask, assigns the ticket to you and moves it
+  to In Progress, and runs `recall-focus`'s recall
   steps so the project's focus and lessons are on screen. Then it stops and waits — it sets up
   the workspace, it doesn't start coding.
 - **`exit-session`** — tear down the ephemeral resources a session spun up **permission-free**
@@ -62,6 +63,12 @@ the branch from it as `worktree-<name>`. The branch is based on a freshly-fetche
 default (`worktree.baseRef: fresh`). JIRA loading is optional: a non-ticket name just
 skips it, and if `acli` is missing or not authenticated (`acli auth login`) the worktree
 is still created with a one-line note.
+
+A loaded ticket is claimed: assigned to you (`--assignee "@me"`) and transitioned to
+`In Progress`, unless it is already there. A ticket in a done-category status is left
+alone and flagged, since that usually means a mistyped key. If the workflow has no
+`In Progress` transition from the current status, the skill reports acli's error and
+leaves the status unchanged.
 
 A new worktree is not empty of untracked state. `.worktreeinclude` at the repo root makes
 Claude Code **copy** gitignored paths into it — `.env` among them — and
