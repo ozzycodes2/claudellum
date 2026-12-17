@@ -372,6 +372,47 @@ class TestEmit(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertIn("boom", err)
 
+    def _session(self, tmp):
+        session = tmp / "session"
+        (session / "final").mkdir(parents=True)
+        _write(session / "logic.json", '{"findings": []}')
+        _write(session / "review-payload.json", '{"sections": []}')
+        _write(session / "run.log", "not copied")
+        _write(session / "final" / "panel.json", "nested, not copied")
+        return session
+
+    def test_passes_dir_copies_top_level_pass_outputs_beside_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            rc, out, _ = self._run(tmp, json.dumps({"sections": []}), "--passes-dir", str(self._session(tmp)))
+            copied = sorted(p.name for p in (out.parent / "passes").iterdir())
+            self.assertEqual(rc, 0)
+            self.assertEqual(copied, ["logic.json", "review-payload.json"])
+
+    def test_passes_are_copied_even_when_emit_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with unittest.mock.patch.object(reviewbench, "validate", return_value=["boom"]):
+                rc, out, _ = self._run(tmp, "{}", "--passes-dir", str(self._session(tmp)))
+            self.assertEqual(rc, 1)
+            self.assertTrue((out.parent / "passes" / "logic.json").is_file())
+
+    def test_a_failed_copy_warns_and_still_emits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            session = self._session(tmp)
+            with unittest.mock.patch.object(reviewbench.shutil, "copyfile", side_effect=OSError("disk full")):
+                rc, out, err = self._run(tmp, "{}", "--passes-dir", str(session))
+            self.assertEqual(rc, 0)
+            self.assertTrue(out.is_file())
+            self.assertIn("disk full", err)
+
+    def test_copy_passes_reports_the_count_and_tolerates_a_missing_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            self.assertEqual(reviewbench.copy_passes(self._session(tmp), tmp / "o" / "findings.json"), 2)
+            self.assertEqual(reviewbench.copy_passes(tmp / "absent", tmp / "p" / "findings.json"), 0)
+
 
 class TestValidateCommand(unittest.TestCase):
     def _run(self, text):

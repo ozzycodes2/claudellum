@@ -811,5 +811,55 @@ class StatusTransitionTest(unittest.TestCase):
         self.assertEqual(self.f["history"][-1]["to"], "claimed")
 
 
+class FinalDirTest(unittest.TestCase):
+    """`build --final-dir` stands in for the shell loop over final/*.json."""
+
+    FINDING = {"severity": "high", "path": "a.py", "line": 3, "title": "T", "body": "b"}
+
+    def _run(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = findings_ledger.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def _final(self, td, names):
+        final = Path(td) / "final"
+        final.mkdir()
+        for name in names:
+            (final / f"{name}.json").write_text(json.dumps({"findings": [dict(self.FINDING, title=name)]}))
+        return final
+
+    def test_adds_one_source_per_file_named_for_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            final = self._final(td, ["panel", "docs-drift", "conventions"])
+            (final / "notes.txt").write_text("ignored")
+            out = Path(td) / "pr-42.json"
+            rc, stdout, _ = self._run(["build", "--pr-url", PR_URL, "--out", str(out), "--final-dir", str(final)])
+            self.assertEqual(rc, 0)
+            self.assertIn("3 findings", stdout)
+            ledger = findings_ledger.read_ledger(out)
+            self.assertEqual(sorted(ledger["raw_sources"]), ["conventions", "docs-drift", "panel"])
+
+    def test_an_explicit_source_wins_over_the_same_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            final = self._final(td, ["panel"])
+            other = Path(td) / "other.json"
+            other.write_text(json.dumps({"findings": []}))
+            out = Path(td) / "pr-42.json"
+            rc, stdout, _ = self._run(["build", "--pr-url", PR_URL, "--out", str(out),
+                                       "--final-dir", str(final), "--source", f"panel={other}"])
+            self.assertEqual(rc, 0)
+            self.assertIn("0 findings", stdout)
+
+    def test_an_empty_or_missing_dir_builds_nothing_and_warns(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "pr-42.json"
+            for final in (self._final(td, []), Path(td) / "absent"):
+                rc, _, err = self._run(["build", "--pr-url", PR_URL, "--out", str(out), "--final-dir", str(final)])
+                self.assertEqual(rc, 1)
+                self.assertIn("ledger not built", err)
+            self.assertFalse(out.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
