@@ -70,6 +70,12 @@ alone and flagged, since that usually means a mistyped key. If the workflow has 
 `In Progress` transition from the current status, the skill reports acli's error and
 leaves the status unchanged.
 
+These JIRA calls run without permission prompts. `hooks/jira-ticket-grant.py` records
+the key you typed after `/start-session`; for the rest of the session it approves
+`acli jira workitem view`, `assign` and `transition` when their only target is that key.
+Commands that could reach another ticket (`--jql`, `--filter`, `--from-file`, a key
+list) or that carry shell syntax are left to the normal permission flow.
+
 A new worktree is not empty of untracked state. `.worktreeinclude` at the repo root makes
 Claude Code **copy** gitignored paths into it — `.env` among them — and
 `worktree.symlinkDirectories` **symlinks** `node_modules` back to the main checkout. A

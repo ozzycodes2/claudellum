@@ -193,11 +193,11 @@ All read-only. Do not run `docker`, `just migrate`, or any stack command to dete
 
 ### Phase 3 — Load the JIRA story (only if `NAME` is a ticket)
 
-1. Fetch the story with the Atlassian CLI, uppercased key, one call:
+1. Fetch the story with the Atlassian CLI, uppercased key, one call on one line (a
+   `\` continuation loses the bundled pre-approval; see "Reducing permission prompts"):
 
    ```bash
-   acli jira workitem view <KEY> --json \
-     --fields "summary,issuetype,status,assignee,priority,description,parent,issuelinks"
+   acli jira workitem view <KEY> --json --fields "summary,issuetype,status,assignee,priority,description,parent,issuelinks"
    ```
 
    Do **not** reach for the Atlassian MCP server — it is disabled, and
@@ -289,17 +289,20 @@ gives the next instruction.
 
 ## Reducing permission prompts
 
-Claude Code plugins have no mechanism to self-grant permissions — every tool call
-below is still gated by the *user's own* `settings.json` (project or
-`~/.claude/settings.json`), never by anything this plugin ships. To run this skill
-end-to-end without prompts, add to `permissions.allow`:
+The JIRA calls need no settings. The bundled `hooks/jira-ticket-grant.py` records the
+key typed after `/start-session` and approves, for the rest of that session,
+`acli jira workitem view`, `assign` and `transition` commands whose only target is that
+key. It approves nothing that can reach another ticket (`--jql`, `--filter`,
+`--from-file`, comma-separated keys), no other subcommand, and no line containing shell
+syntax (`;`, `&&`, `|`, `$`, `\`, newlines). Such commands, and any key the model picks
+up elsewhere, go through the normal permission flow. Deny rules still win over the
+hook's approval.
+
+Everything else is gated by the user's own `settings.json`. To run the rest without
+prompts, add to `permissions.allow`:
 
 - `EnterWorktree`, `ExitWorktree` — the worktree lifecycle tools Phase 2 calls directly.
 - `ToolSearch` — loads deferred tools (`EnterWorktree`); read-only.
-- `Bash(acli jira workitem view *)` — Phase 3's story fetch; read-only.
-- `Bash(acli jira workitem assign --key * --assignee "@me" --yes)`,
-  `Bash(acli jira workitem transition --key * --status "In Progress" --yes)` — Phase
-  3.2's claim. Both write to JIRA.
 - `Bash(git rev-parse *)`, `Bash(git worktree list)` — Phase 1's read-only preconditions
   (covered already if you blanket-allow `Bash(git *)`).
 - `Bash(cat *)`, `Bash(ls *)`, `Bash(just *)` — Phase 2.6's probe of the inherited
