@@ -157,14 +157,30 @@ func runParallel(cfg runConfig, jobs []job, timeout time.Duration) []session {
 
 // --- run status --------------------------------------------------------------
 
+// runStatus is run-status.json. Besides wait, the review plugin's progress
+// pane (hooks/progress.tsx) reads `state`, `stage`, `passes` and `error`
+// while the run is live, so a change to the stage names or these fields
+// changes what it shows.
 type runStatus struct {
-	State   string   `json:"state"` // starting, running, done, failed
-	Stage   string   `json:"stage,omitempty"`
+	State   string       `json:"state"` // starting, running, done, failed
+	Stage   string       `json:"stage,omitempty"`
+	Passes  []statusPass `json:"passes,omitempty"`
 	PID     int      `json:"pid,omitempty"`
 	Lines   []string `json:"lines,omitempty"`
 	CostUSD float64  `json:"cost_usd,omitempty"`
 	Error   string   `json:"error,omitempty"`
 }
+
+// statusPass names one session of the passes stage, as its
+// sessions/<name>.json will be named when it finishes.
+type statusPass struct {
+	Name  string `json:"name"`
+	Model string `json:"model"`
+}
+
+// stageFunc records the stage a run entered; passes, when given, lists the
+// sessions that stage runs.
+type stageFunc func(stage string, passes ...statusPass)
 
 func statusPath(out string) string { return filepath.Join(out, "run-status.json") }
 
@@ -198,7 +214,13 @@ func promptText(out, name string) (string, error) {
 // lines for the orchestrator.
 func runReview(cfg runConfig) (lines []string, sessions []session, err error) {
 	st := runStatus{State: "running", PID: os.Getpid()}
-	stage := func(s string) { st.Stage = s; writeStatus(cfg.out, st) }
+	stage := func(s string, passes ...statusPass) {
+		st.Stage = s
+		if len(passes) > 0 {
+			st.Passes = passes
+		}
+		writeStatus(cfg.out, st)
+	}
 	defer func() {
 		writeJSON(filepath.Join(cfg.out, "sessions.json"), sessions)
 	}()
@@ -233,7 +255,7 @@ func runReview(cfg runConfig) (lines []string, sessions []session, err error) {
 
 // runWindows reviews each window in out/windows/wK, windowParallel at a time,
 // then merges them into out. Docs drift runs once, in the first window.
-func runWindows(cfg runConfig, wins []windowDoc, stage func(string)) (lines []string, sessions []session, err error) {
+func runWindows(cfg runConfig, wins []windowDoc, stage stageFunc) (lines []string, sessions []session, err error) {
 	dirs, err := writeWindowDirs(cfg.out, wins)
 	if err != nil {
 		return
@@ -269,7 +291,7 @@ func runWindows(cfg runConfig, wins []windowDoc, stage func(string)) (lines []st
 			wcfg := cfg
 			wcfg.out = dir
 			r := &results[k]
-			r.lines, r.sessions, r.err = runOne(wcfg, k == 0, func(string) {})
+			r.lines, r.sessions, r.err = runOne(wcfg, k == 0, func(string, ...statusPass) {})
 		}(k, dir)
 	}
 	wg.Wait()
@@ -299,7 +321,7 @@ func orEmptyStr(v []string) []string {
 
 // runOne runs the passes, coordinator and judge over one out dir: the whole
 // PR, or one window of it.
-func runOne(cfg runConfig, withDocs bool, stage func(string)) (lines []string, sessions []session, err error) {
+func runOne(cfg runConfig, withDocs bool, stage stageFunc) (lines []string, sessions []session, err error) {
 	stage("prompts")
 	if _, err = renderPrompts(cfg.assets, cfg.out, cfg.repo, cfg.pr, cfg.offline); err != nil {
 		return
@@ -310,7 +332,6 @@ func runOne(cfg runConfig, withDocs bool, stage func(string)) (lines []string, s
 	}
 	lines = append(lines, "languages: "+primary)
 
-	stage("passes")
 	var jobs []job
 	for i, l := range lenses {
 		name := fmt.Sprintf("panelist-%d-%s", i+1, l.slug)
@@ -335,6 +356,11 @@ func runOne(cfg runConfig, withDocs bool, stage func(string)) (lines []string, s
 		}
 		jobs = append(jobs, p)
 	}
+	var listed []statusPass
+	for _, j := range jobs {
+		listed = append(listed, statusPass{j.name, j.model})
+	}
+	stage("passes", listed...)
 	sessions = append(sessions, runParallel(cfg, jobs, cfg.panelTimeout)...)
 	for _, s := range sessions {
 		if s.Status != "ok" {
