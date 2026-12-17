@@ -11,6 +11,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -859,6 +861,398 @@ class FinalDirTest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("ledger not built", err)
             self.assertFalse(out.exists())
+
+
+
+def _cli(argv, stdin=""):
+    """Run findings_ledger.main, returning (rc, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with unittest.mock.patch("sys.stdin", io.StringIO(stdin)):
+            rc = findings_ledger.main(argv)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _kv(text):
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+# A poll-pr.sh --out snapshot: one classified failing check, one unclassified,
+# one bot thread and one human thread.
+SNAPSHOT = {
+    "pr": 42, "repo": "acme/widgets",
+    "checks": {
+        "failing": [
+            {"name": "lint", "link": "https://github.com/acme/widgets/actions/runs/1/job/2",
+             "classification": {"auto_fixable": True, "fix_type": "lint", "severity": "medium",
+                                "summary": "Plugin lint check failed", "suggestion": "run lint",
+                                "details": {}}},
+            {"name": "deploy-preview", "link": "https://ci.example/7"},
+        ],
+        "pending": [], "passing": 3,
+    },
+    "threads": {
+        "bot": [{"id": "PRRT_bot", "isResolved": False, "isOutdated": False,
+                 "author": "claude[bot]", "path": "a.rs", "line": 5, "body": "Swallowed error"}],
+        "human": [{"id": "PRRT_human", "isResolved": False, "isOutdated": False,
+                   "author": "dana", "path": "b.rs", "line": 9, "body": "Rename this?"}],
+    },
+}
+
+
+class SnapshotAppendTest(unittest.TestCase):
+    """monitor-pr names what to append; the JSON comes from the poll snapshot."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.snap = Path(self.td.name) / "poll.json"
+        self.snap.write_text(json.dumps(SNAPSHOT))
+        self.ledger = Path(self.td.name) / "pr-42.json"
+
+    def _append(self, *extra):
+        return _cli(["append", "--ledger", str(self.ledger), "--from", str(self.snap),
+                     "--create", "--pr-url", PR_URL, *extra])
+
+    def test_a_classified_check_appends_its_classification(self):
+        rc, out, _ = self._append("--source", "ci", "--check", "lint")
+        self.assertEqual(rc, 0)
+        self.assertIn("F001", out)
+        f = _only(findings_ledger.read_ledger(self.ledger)["findings"])
+        self.assertEqual(f["kind"], "lint")
+        self.assertEqual(f["title"], "Plugin lint check failed")
+        self.assertEqual(f["external_ref"]["check_name"], "lint")
+        self.assertEqual(f["external_ref"]["run_url"], SNAPSHOT["checks"]["failing"][0]["link"])
+
+    def test_an_unclassified_check_still_names_the_check(self):
+        rc, _, _ = self._append("--source", "ci", "--check", "deploy-preview")
+        self.assertEqual(rc, 0)
+        f = _only(findings_ledger.read_ledger(self.ledger)["findings"])
+        self.assertIn("deploy-preview", f["title"])
+        self.assertEqual(f["external_ref"]["run_url"], "https://ci.example/7")
+
+    def test_two_checks_append_two_findings(self):
+        rc, out, _ = self._append("--source", "ci", "--check", "lint", "--check", "deploy-preview")
+        self.assertEqual(rc, 0)
+        self.assertIn("F001, F002", out)
+
+    def test_only_the_named_threads_are_appended(self):
+        """A gated human thread stays out of the ledger by not being named."""
+        rc, _, _ = self._append("--source", "review-thread", "--thread", "PRRT_bot")
+        self.assertEqual(rc, 0)
+        f = _only(findings_ledger.read_ledger(self.ledger)["findings"])
+        self.assertEqual(f["external_ref"]["thread_id"], "PRRT_bot")
+        self.assertEqual(f["path"], "a.rs")
+
+    def test_a_human_thread_can_be_appended_once_approved(self):
+        rc, _, _ = self._append("--source", "review-thread", "--thread", "PRRT_human")
+        self.assertEqual(rc, 0)
+        f = _only(findings_ledger.read_ledger(self.ledger)["findings"])
+        self.assertEqual(f["external_ref"]["author"], "dana")
+
+    def test_unknown_names_are_errors_and_write_nothing(self):
+        for extra in (("--source", "ci", "--check", "nope"),
+                      ("--source", "review-thread", "--thread", "PRRT_nope")):
+            with self.assertRaises(SystemExit) as cm:
+                self._append(*extra)
+            self.assertIn("poll snapshot", str(cm.exception))
+            self.assertFalse(self.ledger.exists())
+
+    def test_selectors_must_match_the_source(self):
+        for extra, word in ((("--source", "review-thread", "--check", "lint"), "--source ci"),
+                            (("--source", "ci", "--thread", "PRRT_bot"), "review-thread")):
+            with self.assertRaises(SystemExit) as cm:
+                self._append(*extra)
+            self.assertIn(word, str(cm.exception))
+
+    def test_a_snapshot_with_missing_sections_finds_nothing(self):
+        with self.assertRaises(SystemExit):
+            findings_ledger.snapshot_payloads({}, "ci", ["lint"])
+        with self.assertRaises(SystemExit):
+            findings_ledger.snapshot_payloads({"threads": None}, "review-thread", (), ["x"])
+
+
+class SetContextFileTest(unittest.TestCase):
+    def test_reads_the_json_from_a_file(self):
+        setup = {"test_command": "pytest -k 'not slow'", "can_run_safely": True}
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "pr-42.json"
+            findings_ledger.write_ledger(target, build_ledger(pr_url=PR_URL, sources={}))
+            src = Path(td) / "ctx.json"
+            src.write_text(json.dumps({"test_setup": setup}))
+            rc, _, _ = _cli(["set-context", "--ledger", str(target), "--json-file", str(src)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(findings_ledger.read_ledger(target)["context"]["test_setup"], setup)
+
+    def test_a_missing_or_bad_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "pr-42.json"
+            findings_ledger.write_ledger(target, build_ledger(pr_url=PR_URL, sources={}))
+            before = target.read_text()
+            rc, _, err = _cli(["set-context", "--ledger", str(target),
+                               "--json-file", str(Path(td) / "absent.json")])
+            self.assertEqual(rc, 2)
+            self.assertIn("cannot read", err)
+            bad = Path(td) / "bad.json"
+            bad.write_text("{nope")
+            rc, _, err = _cli(["set-context", "--ledger", str(target), "--json-file", str(bad)])
+            self.assertEqual(rc, 2)
+            self.assertIn("--json-file is not valid JSON", err)
+            self.assertEqual(target.read_text(), before)
+
+    def test_json_and_json_file_are_exclusive(self):
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                findings_ledger.main(["set-context", "--ledger", "x", "--json", "{}",
+                                      "--json-file", "y"])
+
+
+_FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
+printf '%s' "$FAKE_GH_OUT"
+printf '%s' "$FAKE_GH_ERR" >&2
+exit "${FAKE_GH_RC:-0}"
+"""
+
+
+class InitTest(unittest.TestCase):
+    """init replaces the `$(gh …)` prologue of fix Step 0 and monitor-pr."""
+
+    VIEW = {"number": 42, "url": PR_URL, "headRefName": "feat-x", "isCrossRepository": False}
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        root = Path(self.td.name)
+        self.gh = root / "gh"
+        self.gh.write_text(_FAKE_GH)
+        self.gh.chmod(0o755)
+        self.log = root / "gh.log"
+        self.home = root / "home"
+        self.scratch = root / "tmp"
+        self.scratch.mkdir()
+
+    def _init(self, *extra, view=None, rc=0, err=""):
+        env = {"FAKE_GH_LOG": str(self.log), "FAKE_GH_OUT": json.dumps(view or self.VIEW),
+               "FAKE_GH_RC": str(rc), "FAKE_GH_ERR": err}
+        with unittest.mock.patch.dict("os.environ", env):
+            return _cli(["init", "--gh", str(self.gh), "--home", str(self.home),
+                         "--scratch-root", str(self.scratch), *extra])
+
+    def test_prints_everything_later_steps_quote(self):
+        rc, out, _ = self._init("--for", "fix", "--pr", "42")
+        self.assertEqual(rc, 0)
+        kv = _kv(out)
+        self.assertEqual(kv["pr_number"], "42")
+        self.assertEqual(kv["pr_url"], PR_URL)
+        self.assertEqual(kv["repo"], "acme/widgets")
+        self.assertEqual(kv["owner"], "acme")
+        self.assertEqual(kv["name"], "widgets")
+        self.assertEqual(kv["head_branch"], "feat-x")
+        self.assertEqual(kv["cross_repo"], "false")
+        self.assertEqual(
+            kv["ledger"],
+            str(self.home / ".claude" / "review-findings" / "acme__widgets" / "pr-42.json"))
+        self.assertEqual(kv["ledger_exists"], "false")
+        self.assertRegex(kv["run_id"], r"^fix-\d{8}T\d{6}Z-\d+$")
+        scratch = Path(kv["scratch_dir"])
+        self.assertEqual(scratch, self.scratch / "review-acme__widgets-pr-42")
+        self.assertTrue(scratch.is_dir())
+        self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.log.read_text().split(),
+                         ["pr", "view", "42", "--json", "number,url,headRefName,isCrossRepository"])
+
+    def test_monitor_run_id_and_repo_flag(self):
+        rc, out, _ = self._init("--for", "monitor", "--pr", "42", "--repo", "acme/widgets")
+        self.assertEqual(rc, 0)
+        self.assertRegex(_kv(out)["run_id"], r"^monitor-42-\d{8}T\d{6}Z$")
+        self.assertIn("--repo acme/widgets", self.log.read_text())
+
+    def test_no_pr_asks_for_the_current_branch(self):
+        rc, _, _ = self._init("--for", "fix")
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.log.read_text().startswith("pr view --json"))
+
+    def test_reports_an_existing_ledger_and_a_fork(self):
+        ledger = findings_ledger.ledger_path("acme", "widgets", 42, str(self.home))
+        findings_ledger.write_ledger(ledger, build_ledger(pr_url=PR_URL, sources={}))
+        rc, out, _ = self._init("--for", "fix", view={**self.VIEW, "isCrossRepository": True})
+        self.assertEqual(rc, 0)
+        self.assertEqual(_kv(out)["ledger_exists"], "true")
+        self.assertEqual(_kv(out)["cross_repo"], "true")
+
+    def test_reuses_its_own_scratch_dir(self):
+        self._init("--for", "monitor")
+        rc, _, _ = self._init("--for", "monitor")
+        self.assertEqual(rc, 0)
+
+    def test_gh_failure_is_an_error_line(self):
+        rc, out, err = self._init("--for", "fix", rc=1, err="no pull requests found")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("error: gh pr view: no pull requests found", err)
+        rc, _, err = self._init("--for", "fix", rc=4)
+        self.assertIn("exit 4", err)
+
+    def test_unreadable_or_non_pr_output_is_an_error(self):
+        env = {"FAKE_GH_LOG": str(self.log), "FAKE_GH_OUT": "not json"}
+        with unittest.mock.patch.dict("os.environ", env):
+            rc, _, err = _cli(["init", "--for", "fix", "--gh", str(self.gh),
+                               "--scratch-root", str(self.scratch)])
+        self.assertEqual(rc, 1)
+        self.assertIn("unreadable", err)
+        rc, _, err = self._init("--for", "fix", view={"url": "https://x/y"})
+        self.assertEqual(rc, 1)
+        self.assertIn("not a PR URL", err)
+
+    def test_a_missing_gh_is_an_error(self):
+        rc, _, err = _cli(["init", "--for", "fix", "--gh", str(Path(self.td.name) / "absent")])
+        self.assertEqual(rc, 1)
+        self.assertIn("error: gh pr view", err)
+
+    def test_a_planted_scratch_path_is_refused(self):
+        target = Path(self.td.name) / "elsewhere"
+        target.mkdir()
+        (self.scratch / "review-acme__widgets-pr-42").symlink_to(target)
+        rc, _, err = self._init("--for", "fix")
+        self.assertEqual(rc, 1)
+        self.assertIn("not a directory", err)
+
+    def test_another_users_scratch_dir_is_refused(self):
+        with unittest.mock.patch("os.getuid", return_value=os.getuid() + 1):
+            rc, _, err = self._init("--for", "fix")
+        self.assertEqual(rc, 1)
+        self.assertIn("not you", err)
+
+    def test_default_gh_honors_review_gh(self):
+        with unittest.mock.patch.dict("os.environ", {"REVIEW_GH": "/opt/gh"}):
+            self.assertEqual(findings_ledger._default_gh(), "/opt/gh")
+        with unittest.mock.patch.dict("os.environ", {"REVIEW_GH": ""}):
+            self.assertEqual(findings_ledger._default_gh(), "gh")
+
+    def test_make_run_id_formats(self):
+        now = findings_ledger._dt.datetime(2026, 1, 2, 3, 4, 5)
+        self.assertEqual(findings_ledger.make_run_id("fix", 7, now, 99), "fix-20260102T030405Z-99")
+        self.assertEqual(findings_ledger.make_run_id("monitor", 7, now), "monitor-7-20260102T030405Z")
+
+
+class RunTest(unittest.TestCase):
+    """run executes the recorded command, which may be compound, and gates on safety."""
+
+    def _ledger(self, td, context):
+        target = Path(td) / "pr-42.json"
+        led = build_ledger(pr_url=PR_URL, sources={})
+        led["context"] = context
+        findings_ledger.write_ledger(target, led)
+        return target
+
+    def test_runs_the_test_command_and_returns_its_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {"test_setup": {"test_command": "touch ran && exit 4", "can_run_safely": True}}
+            target = self._ledger(td, ctx)
+            rc, _, err = _cli(["run", "--ledger", str(target), "--name", "test", "--cwd", td])
+            self.assertEqual(rc, 4)
+            self.assertTrue((Path(td) / "ran").exists())
+            self.assertIn("run: touch ran && exit 4", err)
+
+    def test_refuses_a_suite_that_is_not_safe_to_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            for setup in ({"test_command": "touch ran", "can_run_safely": False},
+                          {"test_command": "touch ran"}):
+                target = self._ledger(td, {"test_setup": setup})
+                rc, _, err = _cli(["run", "--ledger", str(target), "--name", "test", "--cwd", td])
+                self.assertEqual(rc, 3)
+                self.assertIn("can_run_safely", err)
+            self.assertFalse((Path(td) / "ran").exists())
+
+    def test_runs_a_build_system_command(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td, {"build_system": {"commands": {"lint": "true"}}})
+            rc, _, _ = _cli(["run", "--ledger", str(target), "--name", "lint", "--cwd", td])
+            self.assertEqual(rc, 0)
+
+    def test_a_missing_command_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td, {"test_setup": {"can_run_safely": True}})
+            for name in ("test", "lint"):
+                rc, _, err = _cli(["run", "--ledger", str(target), "--name", name])
+                self.assertEqual(rc, 2)
+                self.assertIn(f"no {name} command", err)
+
+    def test_a_signal_maps_to_128_plus(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = self._ledger(td, {"build_system": {"commands": {"k": "kill -TERM $$"}}})
+            rc, _, _ = _cli(["run", "--ledger", str(target), "--name", "k", "--cwd", td])
+            self.assertIn(rc, (143, 128 + 15))
+
+
+def _git_repo(root: Path, branch="feat-x"):
+    def git(*a):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    git("init", "-q", "-b", branch)
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (root / "a.txt").write_text("a\n")
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "init")
+    return git
+
+
+class PushGateTest(unittest.TestCase):
+    """push-gate is the mechanical half of fix Step 6.5's push gate."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.repo = Path(self.td.name) / "repo"
+        self.repo.mkdir()
+        self.git = _git_repo(self.repo)
+        self.ledger = Path(self.td.name) / "pr-42.json"
+        self.led = build_ledger(pr_url=PR_URL, sources={"bug-finder": {"findings": [
+            {"severity": "high", "path": "a.txt", "line": 1, "title": "One"}]}})
+        self.led["findings"][0]["status"] = "committed"
+        findings_ledger.write_ledger(self.ledger, self.led)
+
+    def _gate(self, branch="feat-x", cross="false"):
+        return _cli(["push-gate", "--ledger", str(self.ledger), "--head-branch", branch,
+                     "--cross-repo", cross, "--cwd", str(self.repo)])
+
+    def test_clean_tree_on_the_head_branch_may_push(self):
+        rc, out, _ = self._gate()
+        self.assertEqual(rc, 0)
+        self.assertEqual(_kv(out), {"push": "ok", "refspec": "HEAD:refs/heads/feat-x"})
+
+    def test_the_monitor_tracker_is_exempt(self):
+        tracker = self.repo / ".claude" / "pr-monitor" / "pr-42.md"
+        tracker.parent.mkdir(parents=True)
+        tracker.write_text("# tracker\n")
+        rc, _, _ = self._gate()
+        self.assertEqual(rc, 0)
+
+    def test_every_refusal_is_reported(self):
+        (self.repo / "a.txt").write_text("changed\n")
+        (self.repo / "new.txt").write_text("x\n")
+        self.git("mv", "a.txt", "b.txt")
+        self.led["findings"][0]["status"] = "applied"
+        findings_ledger.write_ledger(self.ledger, self.led)
+        rc, out, _ = self._gate(branch="main", cross="true")
+        self.assertEqual(rc, 1)
+        self.assertTrue(out.startswith("push=refused\n"))
+        self.assertIn("fork", out)
+        self.assertIn("not the PR head branch 'main'", out)
+        self.assertIn("b.txt", out)
+        self.assertIn("new.txt", out)
+        self.assertIn("claimed or applied: F001", out)
+
+    def test_a_git_failure_refuses(self):
+        rc, out, _ = _cli(["push-gate", "--ledger", str(self.ledger), "--head-branch", "feat-x",
+                           "--cross-repo", "false", "--cwd", self.td.name])
+        self.assertEqual(rc, 1)
+        self.assertIn("reason=git rev-parse", out)
+
+    def test_porcelain_path_handles_renames_and_quotes(self):
+        self.assertEqual(findings_ledger._porcelain_path("R  old.txt -> new.txt"), "new.txt")
+        self.assertEqual(findings_ledger._porcelain_path('?? "sp ace.txt"'), "sp ace.txt")
 
 
 if __name__ == "__main__":

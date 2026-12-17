@@ -25,12 +25,23 @@ Usage:
     findings_ledger.py build --pr-url URL --out LEDGER \
         [--analysis pr-analysis.json] [--payload review-payload.json] \
         [--final-dir DIR] [--source bug-finder=f.json --source docs-drift=g.json ...]
+    findings_ledger.py init   --for fix|monitor [--pr N|URL] [--repo owner/name]
     findings_ledger.py append --ledger L --source ci --from -
+    findings_ledger.py append --ledger L --source ci --from SNAPSHOT --check NAME
+    findings_ledger.py append --ledger L --source review-thread --from SNAPSHOT --thread ID
     findings_ledger.py show   --ledger L [--status open] [--json]
+    findings_ledger.py run    --ledger L --name test|lint|<build_system command>
     findings_ledger.py claim  --ledger L --id F003 --run RUN
     findings_ledger.py resolve --ledger L --id F003 --sha SHA --strategy S1
     findings_ledger.py defer  --ledger L --id F003 --reason … --decision …
+    findings_ledger.py push-gate --ledger L --head-branch B --cross-repo false
     findings_ledger.py lock|unlock --ledger L --run RUN [--force]
+
+`init`, `run`, `push-gate` and the snapshot form of `append` exist because a
+Claude Code session isolated in a worktree refuses any Bash call it cannot prove
+stays in the worktree -- `$(…)`, pipes, redirection, `&&`, `if` -- so the logic
+`fix` and `monitor-pr` used to write in shell lives here, and each skill step is
+one command with literal arguments.
 
 Run the tests with:
 
@@ -44,6 +55,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -982,7 +995,59 @@ def _cmd_path(args):
     return 0
 
 
+def snapshot_payloads(snapshot: dict, source: str, checks=(), threads=()) -> list:
+    """Pick the payloads to append out of a `poll-pr.sh --out` snapshot.
+
+    `monitor-pr` used to build these by hand in shell variables and pipe them
+    in. Selecting by check name or thread id instead means the model names what
+    to append and never re-types the JSON. Gated threads are simply not named.
+    An unknown name is an error rather than a silent skip: it means the snapshot
+    and the model's reading of it disagree.
+    """
+    if source == "ci":
+        failing = {
+            c.get("name"): c
+            for c in (snapshot.get("checks") or {}).get("failing") or []
+            if isinstance(c, dict)
+        }
+        out = []
+        for name in checks:
+            if name not in failing:
+                raise SystemExit(f"no failing check {name!r} in the poll snapshot")
+            entry = failing[name]
+            # poll-pr.sh attaches `classification` when it could read the
+            # check's failed log; without one the finding still records which
+            # check failed and where.
+            payload = dict(
+                entry.get("classification")
+                or {
+                    "summary": f"CI check '{name}' failed",
+                    "suggestion": "Review the CI log for details",
+                }
+            )
+            payload.setdefault("check_name", name)
+            if entry.get("link"):
+                payload.setdefault("run_url", entry["link"])
+            out.append(payload)
+        return out
+    groups = snapshot.get("threads") or {}
+    by_id = {
+        t.get("id"): t
+        for group in ("bot", "human")
+        for t in groups.get(group) or []
+        if isinstance(t, dict)
+    }
+    missing = [t for t in threads if t not in by_id]
+    if missing:
+        raise SystemExit(f"no thread {', '.join(missing)} in the poll snapshot")
+    return [{"threads": [by_id[t] for t in threads]}]
+
+
 def _cmd_append(args):
+    if args.check and args.source != "ci":
+        raise SystemExit("--check selects a failing check; use it with --source ci")
+    if args.thread and args.source != "review-thread":
+        raise SystemExit("--thread selects a review thread; use it with --source review-thread")
     created = False
     if os.path.exists(args.ledger):
         ledger = read_ledger(args.ledger)
@@ -997,7 +1062,14 @@ def _cmd_append(args):
             "--create --pr-url <url> to start one from live findings"
         )
 
-    added = append_findings(ledger, args.source, _load_json(getattr(args, "from")))
+    loaded = _load_json(getattr(args, "from"))
+    if args.check or args.thread:
+        payloads = snapshot_payloads(loaded, args.source, args.check or (), args.thread or ())
+    else:
+        payloads = [loaded]
+    added = []
+    for payload in payloads:
+        added.extend(append_findings(ledger, args.source, payload))
     write_ledger(args.ledger, ledger)
     if created:
         # An empty `context` has no test_command until /review:fix discovers
@@ -1146,10 +1218,20 @@ def _cmd_set_context(args):
     Only `_CONTEXT_KEYS` are accepted so a typo cannot silently park data where
     no consumer reads it. Exits 2 on bad input and leaves the ledger untouched.
     """
+    flag, text = "--json", args.json
+    if args.json_file:
+        # A command line cannot carry a test command that itself contains a
+        # single quote inside a single-quoted argument; a file can.
+        flag = "--json-file"
+        try:
+            text = Path(args.json_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"set-context: cannot read --json-file: {exc}", file=sys.stderr)
+            return 2
     try:
-        update = json.loads(args.json)
+        update = json.loads(text)
     except json.JSONDecodeError as exc:
-        print(f"set-context: --json is not valid JSON: {exc}", file=sys.stderr)
+        print(f"set-context: {flag} is not valid JSON: {exc}", file=sys.stderr)
         return 2
     if not isinstance(update, dict):
         print("set-context: --json must be a JSON object", file=sys.stderr)
@@ -1165,6 +1247,190 @@ def _cmd_set_context(args):
     ledger = read_ledger(args.ledger)
     ledger.setdefault("context", {}).update(update)
     write_ledger(args.ledger, ledger)
+    return 0
+
+
+# --------------------------------------------------------------------------
+# session commands for fix and monitor-pr
+
+
+def _default_gh() -> str:
+    return os.environ.get("REVIEW_GH") or "gh"
+
+
+def gh_pr_view(gh: str, pr=None, repo=None) -> dict:
+    """Ask gh for the PR's identity and head; with no `pr`, the current branch's."""
+    cmd = [gh, "pr", "view"]
+    if pr:
+        cmd.append(str(pr))
+    if repo:
+        cmd += ["--repo", repo]
+    cmd += ["--json", "number,url,headRefName,isCrossRepository"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        raise RuntimeError(f"gh pr view: {exc}") from exc
+    if res.returncode != 0:
+        raise RuntimeError(f"gh pr view: {res.stderr.strip() or f'exit {res.returncode}'}")
+    try:
+        return json.loads(res.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"gh pr view: unreadable output: {exc}") from exc
+
+
+def make_run_id(kind: str, number: int, now=None, pid=None) -> str:
+    ts = (now or _dt.datetime.now(_dt.timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+    if kind == "monitor":
+        return f"monitor-{number}-{ts}"
+    return f"fix-{ts}-{pid if pid is not None else os.getpid()}"
+
+
+def scratch_dir(owner: str, name: str, number: int, root=None) -> Path:
+    """Return this PR's private scratch dir, creating it mode 0700.
+
+    Commit messages and reply bodies go to files here because a worktree-
+    isolated session cannot pass multi-line text through a heredoc. It sits in
+    the temp dir, never in the repository, where it would dirty the tree `fix`
+    requires clean. One dir per PR, so `monitor-pr` ticks reuse it. The temp
+    dir can be shared, so a symlink, a non-directory, or another user's dir at
+    the path is refused rather than written into.
+    """
+    path = Path(root or tempfile.gettempdir()) / f"review-{repo_slug(owner, name)}-pr-{number}"
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError(f"{path} is not a directory; not using it")
+    if st.st_uid != os.getuid():
+        raise RuntimeError(f"{path} is owned by uid {st.st_uid}, not you; not using it")
+    os.chmod(path, 0o700)
+    return path
+
+
+def _cmd_init(args):
+    """Resolve the PR, its ledger and a run id, printed as key=value lines.
+
+    Replaces the shell prologue of `fix` Step 0 and `monitor-pr`'s ledger
+    setup, which chained `gh` calls through `$(…)` into variables.
+    """
+    try:
+        view = gh_pr_view(args.gh, args.pr, args.repo)
+        repo = parse_pr_url(view.get("url") or "")
+        scratch = scratch_dir(repo["owner"], repo["name"], repo["number"], args.scratch_root)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    ledger = ledger_path(repo["owner"], repo["name"], repo["number"], args.home)
+    lines = {
+        "pr_number": repo["number"],
+        "pr_url": view["url"],
+        "repo": repo["name_with_owner"],
+        "owner": repo["owner"],
+        "name": repo["name"],
+        "head_branch": view.get("headRefName") or "",
+        "cross_repo": "true" if view.get("isCrossRepository") else "false",
+        "ledger": ledger,
+        "ledger_exists": "true" if ledger.is_file() else "false",
+        "run_id": make_run_id(args.kind, repo["number"]),
+        "scratch_dir": scratch,
+    }
+    print("\n".join(f"{k}={v}" for k, v in lines.items()))
+    return 0
+
+
+def _cmd_run(args):
+    """Run a command the ledger's context recorded, exiting with its status.
+
+    The recorded command may itself be compound (`cd api && make test`), which
+    a worktree-isolated session refuses to run directly. `test` honors
+    `can_run_safely`, so a suite that needs services nobody confirmed is never
+    started by accident. Usable as `git bisect run`'s test.
+    """
+    ctx = read_ledger(args.ledger).get("context") or {}
+    if args.name == "test":
+        setup = ctx.get("test_setup") or {}
+        if setup.get("can_run_safely") is not True:
+            print(
+                "run: context.test_setup.can_run_safely is not true; not running the suite",
+                file=sys.stderr,
+            )
+            return 3
+        command = setup.get("test_command")
+    else:
+        command = ((ctx.get("build_system") or {}).get("commands") or {}).get(args.name)
+    if not isinstance(command, str) or not command.strip():
+        print(f"run: no {args.name} command recorded in the ledger's context", file=sys.stderr)
+        return 2
+    print(f"run: {command}", file=sys.stderr, flush=True)
+    rc = subprocess.run(command, shell=True, cwd=args.cwd).returncode
+    # A signal comes back negative; report it the way a shell would.
+    return rc if rc >= 0 else 128 - rc
+
+
+# `monitor-pr`'s tracker is dirty on every delegated run and never committed.
+_TRACKER_RE = re.compile(r"^\.claude/pr-monitor/pr-[^/]*\.md$")
+_IN_FLIGHT = ("claimed", "applied")
+
+
+def _git(args, cwd) -> str:
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {res.stderr.strip()}")
+    return res.stdout
+
+
+def _porcelain_path(line: str) -> str:
+    path = line[3:]
+    if " -> " in path:  # a rename: the new path is what is in the tree
+        path = path.split(" -> ", 1)[1]
+    return path.strip('"')
+
+
+def push_refusals(ledger: dict, head_branch: str, cross_repo: str, cwd=None) -> list:
+    """List every reason `fix` must not push; empty means the push may go.
+
+    Covers the mechanical half of the Step 6.5 gate. Whether every partition's
+    suite passed is the orchestrator's to judge, and it runs this only after.
+    """
+    reasons = []
+    if cross_repo != "false":
+        reasons.append("the PR comes from a fork; its head branch is not on origin")
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).strip()
+    if branch != head_branch:
+        reasons.append(f"checked out on {branch!r}, not the PR head branch {head_branch!r}")
+    # --untracked-files=all lists files one by one, so an untracked .claude/
+    # holding only the tracker is not reported as one opaque directory.
+    status = _git(["status", "--porcelain", "--untracked-files=all"], cwd)
+    dirty = [
+        p for p in (_porcelain_path(ln) for ln in status.splitlines() if ln.strip())
+        if not _TRACKER_RE.match(p)
+    ]
+    if dirty:
+        reasons.append(f"the tree is dirty: {', '.join(dirty)}")
+    in_flight = [
+        f.get("id") for f in ledger.get("findings") or [] if f.get("status") in _IN_FLIGHT
+    ]
+    if in_flight:
+        reasons.append(f"findings still claimed or applied: {', '.join(in_flight)}")
+    return reasons
+
+
+def _cmd_push_gate(args):
+    try:
+        reasons = push_refusals(
+            read_ledger(args.ledger), args.head_branch, args.cross_repo, args.cwd
+        )
+    except RuntimeError as exc:
+        reasons = [str(exc)]
+    if reasons:
+        print("push=refused")
+        for reason in reasons:
+            print(f"reason={reason}")
+        return 1
+    print("push=ok")
+    print(f"refspec=HEAD:refs/heads/{args.head_branch}")
     return 0
 
 
@@ -1202,7 +1468,34 @@ def main(argv=None) -> int:
     )
     a.add_argument("--pr-url", help="only with --create")
     a.add_argument("--run")
+    a.add_argument("--check", action="append", metavar="NAME",
+                   help="--from is a poll-pr.sh snapshot; append this failing check (--source ci)")
+    a.add_argument("--thread", action="append", metavar="ID",
+                   help="--from is a poll-pr.sh snapshot; append this thread (--source review-thread)")
     a.set_defaults(fn=_cmd_append)
+
+    it = sub.add_parser("init", help="resolve the PR, its ledger and a run id for fix or monitor-pr")
+    it.add_argument("--for", dest="kind", required=True, choices=("fix", "monitor"))
+    it.add_argument("--pr", help="PR number or URL; default: the current branch's PR")
+    it.add_argument("--repo", metavar="owner/name")
+    it.add_argument("--gh", default=_default_gh(), help=argparse.SUPPRESS)
+    it.add_argument("--home", help=argparse.SUPPRESS)
+    it.add_argument("--scratch-root", help=argparse.SUPPRESS)
+    it.set_defaults(fn=_cmd_init)
+
+    rn = sub.add_parser("run", help="run a command recorded in the ledger's context")
+    rn.add_argument("--ledger", required=True)
+    rn.add_argument("--name", required=True,
+                    help="test (context.test_setup.test_command) or a build_system.commands key")
+    rn.add_argument("--cwd", help=argparse.SUPPRESS)
+    rn.set_defaults(fn=_cmd_run)
+
+    pg = sub.add_parser("push-gate", help="check fix may push the PR head branch")
+    pg.add_argument("--ledger", required=True)
+    pg.add_argument("--head-branch", required=True)
+    pg.add_argument("--cross-repo", required=True, choices=("true", "false"))
+    pg.add_argument("--cwd", help=argparse.SUPPRESS)
+    pg.set_defaults(fn=_cmd_push_gate)
 
     s = sub.add_parser("show", help="list findings, optionally filtered by status")
     s.add_argument("--ledger", required=True)
@@ -1212,7 +1505,9 @@ def main(argv=None) -> int:
 
     sc = sub.add_parser("set-context", help="merge keys into the ledger's recorded context")
     sc.add_argument("--ledger", required=True)
-    sc.add_argument("--json", required=True, help="JSON object of context keys to set")
+    sc_src = sc.add_mutually_exclusive_group(required=True)
+    sc_src.add_argument("--json", help="JSON object of context keys to set")
+    sc_src.add_argument("--json-file", metavar="FILE", help="the same JSON object, read from FILE")
     sc.set_defaults(fn=_cmd_set_context)
 
     ak = sub.add_parser("ack", help="record that a finding's review thread was answered")
