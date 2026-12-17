@@ -6,7 +6,8 @@ Manage the lifecycle of a Claude Code working session — open one cleanly with
 - **`start-session <name>`** — begin a task in a fresh, isolated git worktree named
   after the argument. Uses the `EnterWorktree` tool (so the session's working directory
   follows into the worktree — no `cd` flood), places it under `.claude/worktrees/`,
-  reports what untracked state the worktree inherited and whether it has a stack of its
+  sets the terminal tab title to the name (kept only with
+  `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, otherwise Claude Code repaints it), reports what untracked state the worktree inherited and whether it has a stack of its
   own, and if the name is a JIRA key (e.g. `ABC-123`) loads that story with the Atlassian
   CLI (`acli`), summarizes the implementation ask, assigns the ticket to you and moves it
   to In Progress, and runs `recall-focus`'s recall
@@ -74,7 +75,10 @@ These JIRA calls run without permission prompts. `hooks/jira-ticket-grant.py` re
 the key you typed after `/start-session`; for the rest of the session it approves
 `acli jira workitem view`, `assign` and `transition` when their only target is that key.
 Commands that could reach another ticket (`--jql`, `--filter`, `--from-file`, a key
-list) or that carry shell syntax are left to the normal permission flow.
+list) or that carry shell syntax get no approval, and any such `assign` or `transition`
+gets an explicit `ask`. Settings `ask` rules override the hook's approval, so drop any
+`Bash(acli jira workitem assign *)` or `transition` ask rule; the hook already prompts
+for every other target.
 
 A new worktree is not empty of untracked state. `.worktreeinclude` at the repo root makes
 Claude Code **copy** gitignored paths into it — `.env` among them — and

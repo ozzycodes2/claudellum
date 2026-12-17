@@ -14,6 +14,7 @@ description: >-
   available, summarizes the implementation ask, assigns the ticket to the user and
   moves it to In Progress. Also renames the session to the
   argument (the same effect as `/rename <NAME>`) so it's easy to find in `/resume`,
+  sets the terminal tab title to it,
   and recalls the project's focus and lessons from trivia and Hindsight via
   session-mgmt:recall-focus. Then stops and waits — it sets up the workspace and context, it does not implement.
 license: MIT
@@ -134,8 +135,9 @@ python3 <skill-dir>/scripts/rename-session.py "$CLAUDE_CODE_SESSION_ID" "<NAME>"
 ```
 
 (Substitute the real absolute path to this skill's `scripts/rename-session.py`.) It
-appends the title records to the transcript and mirrors the name into the live pid
-file, reporting each on stdout.
+appends the title records to the transcript, mirrors the name into the live pid
+file, and sets the terminal tab title (Ghostty, or any terminal honouring OSC 2) to
+`NAME`, reporting each on stdout.
 
 Earlier versions inlined this as `python3 - … <<'PY'`. Don't go back to that: a
 heredoc is exactly the shape the worktree-isolation validator refuses, and improvising
@@ -147,10 +149,13 @@ Notes:
   written by this very process for the rest of the session. Never read-modify-write it.
 - If `CLAUDE_CODE_SESSION_ID` is unset or no transcript matches, the script prints a
   one-line skip and exits 0 — a missing name is not worth failing the session over.
-- This renames the session for next time — it takes effect when the session is opened
-  via `/resume` afterward. It does not repaint the *currently running* process's own
-  terminal title or prompt-box name (only the interactive `/rename` command updates
-  that in-memory state); the pid-file mirror is the closest live-visible approximation.
+- The `/resume` title takes effect the next time the session is opened. The running
+  process's prompt-box name does not change; only the interactive `/rename` updates
+  that in-memory state.
+- The tab title is written to the tty of the nearest ancestor process that has one,
+  because tool subprocesses have no controlling terminal. Claude Code repaints the
+  title itself unless `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` is set, so without that
+  setting the tab keeps `NAME` only until the next repaint.
 
 ### Phase 2.6 — Report what the worktree inherited (read-only)
 
@@ -268,7 +273,7 @@ This is the *only* narration Phases 0-3.5 produce. Print a short summary, then w
 
 - Worktree: `.claude/worktrees/<NAME>` · branch `worktree-<NAME>` · based on
   `origin/<default>`.
-- Session renamed to `<NAME>` (or a one-line note if the rename was skipped).
+- Session and tab renamed to `<NAME>` (or a one-line note for whichever was skipped).
 - Inherited environment, from Phase 2.6: which `.worktreeinclude` paths were copied, which
   directories were symlinked, and — when the copied `.env` still points at the main
   checkout's stack — the exact port-allocation command to run before anything else. Put
@@ -294,9 +299,14 @@ key typed after `/start-session` and approves, for the rest of that session,
 `acli jira workitem view`, `assign` and `transition` commands whose only target is that
 key. It approves nothing that can reach another ticket (`--jql`, `--filter`,
 `--from-file`, comma-separated keys), no other subcommand, and no line containing shell
-syntax (`;`, `&&`, `|`, `$`, `\`, newlines). Such commands, and any key the model picks
-up elsewhere, go through the normal permission flow. Deny rules still win over the
-hook's approval.
+syntax (`;`, `&&`, `|`, `$`, `\`, newlines). Any other `assign` or `transition` gets
+an `ask` from the hook, so it still prompts; other commands go through the normal
+permission flow.
+
+`ask` and deny rules in settings win over the hook's approval. An `ask` rule such as
+`Bash(acli jira workitem assign *)` therefore brings back the prompt even for the
+granted key. Remove `assign` and `transition` ask rules; the hook already prompts for
+every target except the granted one.
 
 Everything else is gated by the user's own `settings.json`. To run the rest without
 prompts, add to `permissions.allow`:

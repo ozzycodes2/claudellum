@@ -11,12 +11,17 @@ if none exist). It does NOT read ~/.claude/sessions/<pid>.json — that file onl
 drives the live "concurrent sessions" indicator while the process runs and is
 deleted the instant it exits, so writing only there renames nothing durable.
 
+It also retitles the terminal tab. Claude Code repaints the title itself unless
+CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 is set, so without that the tab title lasts
+only until the next repaint.
+
 Exit status is always 0: a missing name is not worth failing a session over. The
 outcome is reported on stdout.
 """
 import glob
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -62,6 +67,50 @@ def mirror_pid_file(sid, name):
     return False
 
 
+def ancestor_tty(pid, ps=None):
+    """The terminal device of the nearest ancestor that has one, e.g. /dev/ttys010.
+
+    Tool subprocesses run without a controlling terminal, so /dev/tty is
+    unavailable; the claude process up the tree still holds the tab's tty.
+    """
+    ps = ps or _ps
+    seen = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        row = ps(pid)
+        if not row:
+            return None
+        ppid, tty = row
+        if tty and tty not in ("?", "??"):
+            return tty if tty.startswith("/") else f"/dev/{tty}"
+        pid = ppid
+    return None
+
+
+def _ps(pid):
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=,tty=", "-p", str(pid)],
+            capture_output=True, text=True, check=False,
+        ).stdout.split()
+    except OSError:
+        return None
+    if len(out) != 2 or not out[0].isdigit():
+        return None
+    return int(out[0]), out[1]
+
+
+def set_tab_title(name, tty):
+    """Write an OSC 2 title sequence; Ghostty and most terminals show it on the tab."""
+    clean = "".join(ch for ch in name if ch.isprintable())
+    try:
+        with open(tty, "w") as f:
+            f.write(f"\033]2;{clean}\007")
+    except OSError:
+        return False
+    return True
+
+
 def main():
     if len(sys.argv) != 3 or not sys.argv[1] or not sys.argv[2]:
         print("skipping rename: need <session-id> and <name>")
@@ -73,6 +122,11 @@ def main():
         print("no transcript file matched; skipping rename")
     if mirror_pid_file(sid, name):
         print("mirrored into the live pid file")
+    tty = ancestor_tty(os.getppid())
+    if tty and set_tab_title(name, tty):
+        print(f"set terminal tab title on {tty}")
+    else:
+        print("no terminal found; tab title unchanged")
 
 
 if __name__ == "__main__":

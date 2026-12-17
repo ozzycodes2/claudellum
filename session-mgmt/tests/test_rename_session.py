@@ -9,7 +9,9 @@ decides which files it touches. Run with:
 `unittest discover` does not work on this directory: it has no __init__.py, and
 Python refuses a start directory that is not importable.
 """
+import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -33,12 +35,23 @@ class RenameSessionTest(unittest.TestCase):
         self.sessions.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
 
+        # A fake `ps` keeps the script away from the real terminal running the
+        # tests; by default it reports no process, so no title is written.
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.fake_ps("")
+
+    def fake_ps(self, output):
+        ps = self.bin / "ps"
+        ps.write_text(f"#!/bin/sh\nprintf '%s' '{output}'\n")
+        ps.chmod(0o755)
+
     def run_script(self, *args):
         """Return (returncode, stdout) with HOME pointed at this test's tree."""
         proc = subprocess.run(
             ["python3", str(_SCRIPT), *args],
             capture_output=True, text=True, check=False,
-            env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+            env={"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin"},
         )
         self.assertEqual(proc.stderr, "")
         return proc.returncode, proc.stdout
@@ -112,6 +125,66 @@ class RenameSessionTest(unittest.TestCase):
                 rc, out = self.run_script(*args)
                 self.assertEqual(rc, 0)
                 self.assertIn("skipping rename", out)
+
+    def test_tab_title_is_written_to_the_ancestor_terminal(self):
+        tty = self.home / "tty"
+        tty.write_text("")
+        self.fake_ps(f"1 {tty}")
+        self.write_transcript()
+        _, out = self.run_script(_SID, "ABC-123")
+        self.assertIn(f"set terminal tab title on {tty}", out)
+        self.assertEqual(tty.read_text(), "\033]2;ABC-123\007")
+
+    def test_no_terminal_leaves_the_title_alone(self):
+        self.write_transcript()
+        _, out = self.run_script(_SID, "ABC-123")
+        self.assertIn("tab title unchanged", out)
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("rename_session", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TabTitleTest(unittest.TestCase):
+    mod = _load_script()
+
+    def test_walks_up_to_the_first_ancestor_with_a_tty(self):
+        tree = {500: (400, "??"), 400: (300, "ttys010"), 300: (1, "ttys999")}
+        self.assertEqual(self.mod.ancestor_tty(500, tree.get), "/dev/ttys010")
+
+    def test_linux_style_tty_names_get_a_dev_prefix(self):
+        self.assertEqual(self.mod.ancestor_tty(9, {9: (1, "pts/3")}.get), "/dev/pts/3")
+
+    def test_no_tty_anywhere_returns_none(self):
+        tree = {500: (400, "?"), 400: (1, "??")}
+        self.assertIsNone(self.mod.ancestor_tty(500, tree.get))
+
+    def test_vanished_process_returns_none(self):
+        self.assertIsNone(self.mod.ancestor_tty(500, {}.get))
+
+    def test_parent_cycle_terminates(self):
+        tree = {500: (400, "??"), 400: (500, "??")}
+        self.assertIsNone(self.mod.ancestor_tty(500, tree.get))
+
+    def test_real_ps_resolves_this_process(self):
+        row = self.mod._ps(os.getpid())
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], os.getppid())
+
+    def test_real_ps_on_missing_pid_returns_none(self):
+        self.assertIsNone(self.mod._ps(2**22 + 12345))
+
+    def test_title_is_written_as_osc2_without_control_chars(self):
+        with tempfile.NamedTemporaryFile("r", delete=False) as f:
+            self.addCleanup(os.unlink, f.name)
+            self.assertTrue(self.mod.set_tab_title("ABC-123\033\007", f.name))
+            self.assertEqual(Path(f.name).read_text(), "\033]2;ABC-123\007")
+
+    def test_unwritable_tty_returns_false(self):
+        self.assertFalse(self.mod.set_tab_title("x", "/nonexistent/tty"))
 
 
 if __name__ == "__main__":

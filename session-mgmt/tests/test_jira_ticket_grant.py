@@ -48,7 +48,8 @@ class GrantTest(unittest.TestCase):
             }
         )
 
-    def allowed(self, command, session=None, tool="Bash"):
+    def decision(self, command, session=None, tool="Bash"):
+        """The hook's permissionDecision, or None when it stays silent."""
         out = self.run_hook(
             {
                 "hook_event_name": "PreToolUse",
@@ -58,11 +59,13 @@ class GrantTest(unittest.TestCase):
             }
         )
         if not out.strip():
-            return False
+            return None
         decision = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(decision["hookEventName"], "PreToolUse")
-        self.assertEqual(decision["permissionDecision"], "allow")
-        return True
+        return decision["permissionDecision"]
+
+    def allowed(self, command, session=None, tool="Bash"):
+        return self.decision(command, session, tool) == "allow"
 
 
 class RecordingTest(GrantTest):
@@ -80,6 +83,12 @@ class RecordingTest(GrantTest):
         self.assertTrue(self.allowed("acli jira workitem view ABC-7"))
         self.assertTrue(self.allowed("acli jira workitem view abc-7"))
 
+    def test_trailing_punctuation_on_the_key_still_grants(self):
+        self.prompt("/start-session ABC-123,")
+        self.prompt("/start-session ABC-124.")
+        self.assertTrue(self.allowed("acli jira workitem view ABC-123"))
+        self.assertTrue(self.allowed("acli jira workitem view ABC-124"))
+
     def test_non_ticket_name_grants_nothing(self):
         self.prompt("/start-session random-misc")
         self.assertFalse(self.allowed("acli jira workitem view random-misc"))
@@ -89,6 +98,11 @@ class RecordingTest(GrantTest):
         self.prompt("run /start-session ABC-123 later")
         self.prompt("/start-session ABC-123 and also DEF-1")
         self.assertFalse(self.allowed("acli jira workitem view ABC-123"))
+
+    def test_writes_without_any_grant_force_a_prompt(self):
+        self.assertEqual(
+            self.decision("acli jira workitem assign --key ABC-1 --assignee @me"), "ask"
+        )
 
     def test_grant_is_per_session(self):
         self.prompt("/start-session ABC-123")
@@ -171,7 +185,27 @@ class ApprovalTest(GrantTest):
         self.assertFalse(self.allowed("acli jira workitem view ABC-123", tool="Read"))
 
     def test_unrelated_bash_is_ignored(self):
-        self.assertFalse(self.allowed("git status"))
+        self.assertIsNone(self.decision("git status"))
+
+    def test_ungranted_assign_and_transition_force_a_prompt(self):
+        for command in [
+            "acli jira workitem assign --key DEF-1 --assignee @me --yes",
+            "acli jira workitem transition --key DEF-1 --status Done --yes",
+            "acli jira workitem transition --jql 'key = ABC-123' --status Done",
+            "acli jira workitem assign --key ABC-123 --assignee @me; true",
+            "cd /tmp && acli  jira workitem transition -k ABC-123 -s Done",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(command), "ask")
+
+    def test_other_ungranted_acli_calls_stay_silent(self):
+        for command in [
+            "acli jira workitem view DEF-1",
+            "acli jira workitem edit --key DEF-1 --summary x",
+            "acli jira workitem search --jql 'assignee = currentUser()'",
+        ]:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
 
 
 if __name__ == "__main__":

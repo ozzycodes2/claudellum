@@ -8,8 +8,10 @@ Two hook events share this script:
   for this session.
 - PreToolUse on Bash: when the command is a plain `acli jira workitem view|assign|
   transition` whose only target is a granted key, answer `allow` so no permission
-  prompt appears. Anything else gets no output, leaving the normal permission flow
-  in charge.
+  prompt appears. Any other `assign` or `transition` gets `ask`, so the user is
+  still prompted for those without needing `ask` rules in settings, which would
+  override the `allow`. Everything else gets no output, leaving the normal
+  permission flow in charge.
 
 The grant is the user typing the ticket into the slash command; nothing the model
 writes can create one. Commands that can reach other tickets (`--jql`, `--filter`,
@@ -25,7 +27,9 @@ import tempfile
 from pathlib import Path
 
 JIRA_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
-START_SESSION = re.compile(r"^\s*/(?:session-mgmt:)?start-session\s+(\S+)\s*$")
+# Matched on the raw command so wrappers and chains still force a prompt.
+JIRA_WRITE = re.compile(r"\bacli\s+jira\s+workitem\s+(?:assign|transition)\b")
+START_SESSION = re.compile(r"^\s*/(?:session-mgmt:)?start-session\s+(\S+?)[.,;:]?\s*$")
 
 # Flags each subcommand may carry. True means the flag takes a value. Target flags
 # (`--key`, `-k`) are handled separately; any flag not listed vetoes approval.
@@ -148,18 +152,22 @@ def main():
         return
     target = command_target(command.strip())
     if target and target in granted_keys(session_id):
-        json.dump(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
-                    "permissionDecisionReason": (
-                        f"{target} was passed to /start-session in this session"
-                    ),
-                }
-            },
-            sys.stdout,
-        )
+        decide("allow", f"{target} was passed to /start-session in this session")
+    elif JIRA_WRITE.search(command):
+        decide("ask", "Jira write outside the ticket passed to /start-session")
+
+
+def decide(decision, reason):
+    json.dump(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        },
+        sys.stdout,
+    )
 
 
 if __name__ == "__main__":
