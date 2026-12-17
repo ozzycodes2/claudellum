@@ -7,8 +7,14 @@ than a match. Run with:
 
     python3 -m unittest discover review/tests
 """
+import contextlib
 import importlib.util
+import io
+import json
+import sys
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "pr_threads.py"
@@ -245,6 +251,166 @@ class MatchTest(unittest.TestCase):
         t = parse_threads(gql(thread(line=500, original_line=500, body="**issue:** Swallowed error in the retry")))[0]
         got = match(ledger(finding(line=88, title="Swallowed error in the retry")), [t])
         self.assertEqual(got["matched"][0]["confidence"], "low")
+
+
+
+# A fake gh: logs each call's argv as one JSON line, then answers from the
+# response file named for the operation the query performs.
+_FAKE_GH = """#!%s
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a") as fh:
+    fh.write(json.dumps(args) + "\\n")
+query = next((a for a in args if a.startswith("query=")), "")
+op = ("reply" if "addPullRequestReviewThreadReply" in query
+      else "resolve" if "resolveReviewThread" in query else "threads")
+spec = json.loads(os.environ.get("FAKE_GH_" + op.upper(), "{}"))
+sys.stdout.write(spec.get("out", ""))
+sys.stderr.write(spec.get("err", ""))
+sys.exit(spec.get("rc", 0))
+"""
+
+
+class GhCommandsTest(unittest.TestCase):
+    """match --pr-url, reply and resolve: the gh calls the skills no longer pipe."""
+
+    PR_URL = "https://github.com/acme/widgets/pull/42"
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        root = Path(self.td.name)
+        self.gh = root / "gh"
+        self.gh.write_text(_FAKE_GH % sys.executable)
+        self.gh.chmod(0o755)
+        self.log = root / "gh.log"
+        self.env = {"FAKE_GH_LOG": str(self.log)}
+
+    def respond(self, op, out=None, rc=0, err=""):
+        body = out if isinstance(out, str) else json.dumps(out or {})
+        self.env["FAKE_GH_" + op.upper()] = json.dumps({"out": body, "rc": rc, "err": err})
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict("os.environ", self.env):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = pr_threads.main([argv[0], "--gh", str(self.gh), *argv[1:]])
+        return rc, out.getvalue(), err.getvalue()
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_match_fetches_the_threads_itself(self):
+        self.respond("threads", gql(thread()))
+        led = Path(self.td.name) / "ledger.json"
+        led.write_text(json.dumps(ledger(finding())))
+        rc, out, _ = self.cli("match", "--ledger", str(led), "--pr-url", self.PR_URL, "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["matched"][0]["thread_id"], "PRRT_x")
+        (call,) = self.calls()
+        self.assertEqual(call[:2], ["api", "graphql"])
+        self.assertIn("owner=acme", call)
+        self.assertIn("repo=widgets", call)
+        self.assertIn("pr=42", call)
+        self.assertEqual(call[call.index("pr=42") - 1], "-F")
+
+    def test_match_reports_a_fetch_failure(self):
+        led = Path(self.td.name) / "ledger.json"
+        led.write_text(json.dumps(ledger()))
+        self.respond("threads", rc=1, err="HTTP 401")
+        rc, out, err = self.cli("match", "--ledger", str(led), "--pr-url", self.PR_URL)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("HTTP 401", err)
+        rc, _, err = self.cli("match", "--ledger", str(led), "--pr-url", "https://x/issues/1")
+        self.assertEqual(rc, 1)
+        self.assertIn("not a PR URL", err)
+
+    def test_reply_then_resolve(self):
+        self.respond("reply", {"data": {"addPullRequestReviewThreadReply": {
+            "comment": {"url": "https://github.com/c/1"}}}})
+        self.respond("resolve", {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}})
+        body = Path(self.td.name) / "reply.md"
+        body.write_text("Fixed in `abc` -- it's `true` now.\n")
+        rc, out, _ = self.cli("reply", "--thread", "PRRT_x", "--body-file", str(body), "--resolve")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), ["url=https://github.com/c/1", "resolved=true"])
+        reply, resolve = self.calls()
+        # The body goes as a raw string: -f, never -F, which would coerce it.
+        i = reply.index("b=Fixed in `abc` -- it's `true` now.")
+        self.assertEqual(reply[i - 1], "-f")
+        self.assertIn("t=PRRT_x", reply)
+        self.assertIn("id=PRRT_x", resolve)
+
+    def test_reply_without_resolve_leaves_the_thread_open(self):
+        self.respond("reply", {"data": {"addPullRequestReviewThreadReply": {
+            "comment": {"url": "https://github.com/c/2"}}}})
+        rc, out, _ = self.cli("reply", "--thread", "PRRT_x", "--body", "Needs a decision")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "url=https://github.com/c/2\n")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_failed_reply_never_resolves(self):
+        for spec in ({"rc": 1, "err": "boom"},
+                     {"out": json.dumps({"errors": [{"message": "nope"}]})},
+                     {"out": "not json"}):
+            self.log.unlink(missing_ok=True)
+            self.env["FAKE_GH_REPLY"] = json.dumps(spec)
+            rc, out, err = self.cli("reply", "--thread", "PRRT_x", "--body", "x", "--resolve")
+            self.assertEqual(rc, 1)
+            self.assertEqual(out, "")
+            self.assertIn("reply not posted", err)
+            self.assertEqual(len(self.calls()), 1)
+
+    def test_a_failed_resolve_after_a_reply_is_reported(self):
+        self.respond("reply", {"data": {"addPullRequestReviewThreadReply": {
+            "comment": {"url": "u"}}}})
+        self.respond("resolve", rc=1, err="forbidden")
+        rc, out, err = self.cli("reply", "--thread", "PRRT_x", "--body", "x", "--resolve")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.splitlines(), ["url=u", "resolved=false"])
+        self.assertIn("replied, but resolving failed", err)
+        self.respond("resolve", {"data": {"resolveReviewThread": {"thread": {"isResolved": False}}}})
+        rc, out, _ = self.cli("reply", "--thread", "PRRT_x", "--body", "x", "--resolve")
+        self.assertEqual(rc, 1)
+        self.assertIn("resolved=false", out)
+
+    def test_an_empty_or_unreadable_body_posts_nothing(self):
+        empty = Path(self.td.name) / "empty.md"
+        empty.write_text("\n")
+        for args in (("--body-file", str(empty)), ("--body-file", str(empty) + ".absent"),
+                     ("--body", "  ")):
+            rc, _, err = self.cli("reply", "--thread", "PRRT_x", *args)
+            self.assertEqual(rc, 2)
+            self.assertTrue(err)
+        self.assertEqual(self.calls(), [])
+
+    def test_resolve(self):
+        self.respond("resolve", {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}})
+        rc, out, _ = self.cli("resolve", "--thread", "PRRT_x")
+        self.assertEqual((rc, out), (0, "resolved=true\n"))
+        self.respond("resolve", {"data": {"resolveReviewThread": None}})
+        rc, out, _ = self.cli("resolve", "--thread", "PRRT_x")
+        self.assertEqual((rc, out), (1, "resolved=false\n"))
+        self.respond("resolve", out="", rc=2)
+        rc, out, err = self.cli("resolve", "--thread", "PRRT_x")
+        self.assertEqual((rc, out), (1, "resolved=false\n"))
+        self.assertIn("exit 2", err)
+
+    def test_a_missing_gh_is_an_error(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = pr_threads.main(["resolve", "--thread", "T", "--gh", str(self.gh) + ".absent"])
+        self.assertEqual(rc, 1)
+        self.assertIn("gh api graphql", err.getvalue())
+
+    def test_default_gh_honors_review_gh(self):
+        with unittest.mock.patch.dict("os.environ", {"REVIEW_GH": "/opt/gh"}):
+            self.assertEqual(pr_threads._default_gh(), "/opt/gh")
+        with unittest.mock.patch.dict("os.environ", {"REVIEW_GH": ""}):
+            self.assertEqual(pr_threads._default_gh(), "gh")
 
 
 if __name__ == "__main__":

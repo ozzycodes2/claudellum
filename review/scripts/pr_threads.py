@@ -17,15 +17,49 @@ findings fit equally well is reported as ambiguous instead of guessed at. A wron
 match resolves a reviewer's question with an answer to a different question, which
 is worse than leaving it open.
 
-Reads the GraphQL response on stdin so it is testable without a network call; the
-query that produces it is in `skills/fix/SKILL.md`.
+`match --pr-url` fetches the threads itself with `gh`; `match --threads` reads a
+saved GraphQL response instead, which is how the matching is tested without a
+network call. `reply` and `resolve` post to a thread. They exist because a Claude
+Code session isolated in a worktree refuses a pipe into this script, and a
+mutation passed inline needs `$` variables and multi-line quoting it cannot
+prove safe.
 
-    gh api graphql -f query='…' -F … | pr_threads.py match --ledger L --threads -
+    pr_threads.py match   --ledger L --pr-url URL [--json]
+    pr_threads.py match   --ledger L --threads FILE|- [--json]
+    pr_threads.py reply   --thread ID --body-file F [--resolve]
+    pr_threads.py resolve --thread ID
 """
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
+
+THREADS_QUERY = """query($owner:String!,$repo:String!,$pr:Int!){
+  repository(owner:$owner,name:$repo){
+    pullRequest(number:$pr){
+      reviewThreads(first:100){
+        nodes{
+          id isResolved isOutdated
+          comments(first:1){ nodes{ databaseId author{login} path line originalLine body } }
+        }
+      }
+    }
+  }
+}"""
+
+REPLY_MUTATION = """mutation($t:ID!,$b:String!){
+  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t, body:$b}){
+    comment{ url }
+  }
+}"""
+
+RESOLVE_MUTATION = """mutation($id:ID!){
+  resolveReviewThread(input:{threadId:$id}){ thread{ isResolved } }
+}"""
+
+_PR_URL = re.compile(r"^https?://[^/]+/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)")
 
 # The formatter's inline body starts `**<label> (<decoration>):** <subject>`,
 # optionally wrapped in a `> [!CAUTION]` alert blockquote. Matching the marker
@@ -235,9 +269,61 @@ def _load(spec):
         return json.load(fh)
 
 
+def gh_graphql(gh: str, query: str, strings=None, ints=None) -> dict:
+    """Run one `gh api graphql` call and return its `data`-bearing response.
+
+    Strings go with `-f`, so a body that happens to read `true`, a number, or
+    `@file` is sent as written; `-F` would convert or open it.
+    """
+    cmd = [gh, "api", "graphql", "-f", f"query={query}"]
+    for key, value in (strings or {}).items():
+        cmd += ["-f", f"{key}={value}"]
+    for key, value in (ints or {}).items():
+        cmd += ["-F", f"{key}={int(value)}"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        raise RuntimeError(f"gh api graphql: {exc}") from exc
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"gh api graphql: {res.stderr.strip() or res.stdout.strip() or f'exit {res.returncode}'}"
+        )
+    try:
+        payload = json.loads(res.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"gh api graphql: unreadable output: {exc}") from exc
+    if payload.get("errors"):
+        raise RuntimeError(f"gh api graphql: {payload['errors']}")
+    return payload
+
+
+def fetch_threads(gh: str, pr_url: str) -> dict:
+    m = _PR_URL.match(str(pr_url or "").strip())
+    if not m:
+        raise RuntimeError(f"not a PR URL: {pr_url!r}")
+    return gh_graphql(
+        gh,
+        THREADS_QUERY,
+        strings={"owner": m.group("owner"), "repo": m.group("repo")},
+        ints={"pr": m.group("number")},
+    )
+
+
+def _default_gh() -> str:
+    return os.environ.get("REVIEW_GH") or "gh"
+
+
 def _cmd_match(args):
     ledger = _load(args.ledger)
-    threads = parse_threads(_load(args.threads))
+    if args.pr_url:
+        try:
+            raw = fetch_threads(args.gh, args.pr_url)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        raw = _load(args.threads)
+    threads = parse_threads(raw)
     statuses = tuple(s.strip() for s in args.status.split(",") if s.strip())
     result = match(ledger, threads, statuses=statuses)
 
@@ -264,16 +350,93 @@ def _cmd_match(args):
     return 0
 
 
+def _resolve(gh: str, thread: str) -> bool:
+    data = gh_graphql(gh, RESOLVE_MUTATION, strings={"id": thread})
+    return bool(
+        ((((data.get("data") or {}).get("resolveReviewThread") or {}).get("thread")) or {})
+        .get("isResolved")
+    )
+
+
+def _cmd_reply(args):
+    """Reply in a thread, then resolve it only if asked and the reply landed.
+
+    The order is the contract: a resolved thread with no explanation is worse
+    than an unresolved one, so a failed reply never reaches the resolve.
+    """
+    if args.body_file:
+        try:
+            with open(args.body_file, "r", encoding="utf-8") as fh:
+                body = fh.read().rstrip("\n")
+        except OSError as exc:
+            print(f"error: cannot read --body-file: {exc}", file=sys.stderr)
+            return 2
+    else:
+        body = args.body
+    if not body.strip():
+        print("error: the reply body is empty", file=sys.stderr)
+        return 2
+    try:
+        data = gh_graphql(args.gh, REPLY_MUTATION, strings={"t": args.thread, "b": body})
+    except RuntimeError as exc:
+        print(f"error: reply not posted, thread left as it was: {exc}", file=sys.stderr)
+        return 1
+    comment = ((data.get("data") or {}).get("addPullRequestReviewThreadReply") or {}).get(
+        "comment"
+    ) or {}
+    print(f"url={comment.get('url') or ''}")
+    if not args.resolve:
+        return 0
+    try:
+        resolved = _resolve(args.gh, args.thread)
+    except RuntimeError as exc:
+        print("resolved=false")
+        print(f"error: replied, but resolving failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"resolved={'true' if resolved else 'false'}")
+    return 0 if resolved else 1
+
+
+def _cmd_resolve(args):
+    try:
+        resolved = _resolve(args.gh, args.thread)
+    except RuntimeError as exc:
+        print("resolved=false")
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"resolved={'true' if resolved else 'false'}")
+    return 0 if resolved else 1
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="pr_threads.py", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("match", help="map ledger findings to the review threads that raised them")
     m.add_argument("--ledger", required=True)
-    m.add_argument("--threads", default="-", help="reviewThreads GraphQL response, or - for stdin")
+    src = m.add_mutually_exclusive_group()
+    src.add_argument("--threads", default="-", help="reviewThreads GraphQL response, or - for stdin")
+    src.add_argument("--pr-url", help="fetch the PR's review threads with gh instead")
     m.add_argument("--status", default="committed,deferred")
     m.add_argument("--json", action="store_true")
+    m.add_argument("--gh", default=_default_gh(), help=argparse.SUPPRESS)
     m.set_defaults(fn=_cmd_match)
+
+    r = sub.add_parser("reply", help="reply in a review thread, optionally resolving it after")
+    r.add_argument("--thread", required=True)
+    body = r.add_mutually_exclusive_group(required=True)
+    body.add_argument("--body")
+    body.add_argument("--body-file", metavar="FILE",
+                      help="reply text from FILE, for bodies a single-quoted argument cannot carry")
+    r.add_argument("--resolve", action="store_true",
+                   help="resolve the thread once the reply is posted; never for a deferral")
+    r.add_argument("--gh", default=_default_gh(), help=argparse.SUPPRESS)
+    r.set_defaults(fn=_cmd_reply)
+
+    rs = sub.add_parser("resolve", help="resolve a review thread")
+    rs.add_argument("--thread", required=True)
+    rs.add_argument("--gh", default=_default_gh(), help=argparse.SUPPRESS)
+    rs.set_defaults(fn=_cmd_resolve)
 
     args = p.parse_args(argv)
     return args.fn(args)
