@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""Pre-approve start-session's acli calls for the ticket the user passed it.
+"""Pre-approve start-session's twg calls for the ticket the user passed it.
 
 Two hook events share this script:
 
 - UserPromptSubmit: when the prompt is `/start-session <KEY>` (or the namespaced
   `/session-mgmt:start-session <KEY>`) and KEY is a JIRA key, record KEY as granted
   for this session.
-- PreToolUse on Bash: when the command is a plain `acli jira workitem view|assign|
+- PreToolUse on Bash: when the command is a plain `twg jira workitem get|update|
   transition` whose only target is a granted key, answer `allow` so no permission
-  prompt appears. Any other `assign` or `transition` gets `ask`, so the user is
-  still prompted for those without needing `ask` rules in settings, which would
-  override the `allow`. Everything else gets no output, leaving the normal
-  permission flow in charge.
+  prompt appears. `update` is approved only for `--assignee`, the one field the
+  skill sets. Any other `update` or `transition` gets `ask`, so the user is still
+  prompted for those without needing `ask` rules in settings, which would override
+  the `allow`. Everything else gets no output, leaving the normal permission flow
+  in charge.
 
 The grant is the user typing the ticket into the slash command; nothing the model
-writes can create one. Commands that can reach other tickets (`--jql`, `--filter`,
-`--from-file`, comma-separated keys) are never approved, and neither is any
-command carrying shell syntax, since the approval would cover the whole line.
+writes can create one. Commands that can reach other tickets (repeated or
+comma-separated targets, `--variables-json`, `--site`) are never approved, and
+neither is any command carrying shell syntax, since the approval would cover the
+whole line.
 """
 import json
 import os
@@ -28,30 +30,29 @@ from pathlib import Path
 
 JIRA_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
 # Matched on the raw command so wrappers and chains still force a prompt.
-JIRA_WRITE = re.compile(r"\bacli\s+jira\s+workitem\s+(?:assign|transition)\b")
+JIRA_WRITE = re.compile(r"\btwg\s+jira\s+workitem\s+(?:update|transition)\b")
 START_SESSION = re.compile(r"^\s*/(?:session-mgmt:)?start-session\s+(\S+?)[.,;:]?\s*$")
 
-# Flags each subcommand may carry. True means the flag takes a value. Target flags
-# (`--key`, `-k`) are handled separately; any flag not listed vetoes approval.
+OUTPUT_FLAGS = {"--output": True, "-o": True}
+# Flags each subcommand may carry. True means the flag takes a value. Any flag not
+# listed, target flags included, vetoes approval.
 ALLOWED_FLAGS = {
-    "view": {"--json": False, "--fields": True, "-f": True},
-    "assign": {
-        "--assignee": True,
-        "-a": True,
-        "--remove-assignee": False,
-        "--yes": False,
-        "-y": False,
-        "--json": False,
+    "get": {
+        **OUTPUT_FLAGS,
+        "--fields": True,
+        "--field": True,
+        "--full": False,
+        "--comments": False,
+        "--remote-links": False,
     },
-    "transition": {
-        "--status": True,
-        "-s": True,
-        "--yes": False,
-        "-y": False,
-        "--json": False,
-    },
+    "update": {**OUTPUT_FLAGS, "--assignee": True},
+    "transition": {**OUTPUT_FLAGS, "--transition-id": True},
 }
-KEY_FLAGS = {"--key", "-k"}
+KEY_FLAGS = {
+    "get": {"--id", "--key", "--issue-id"},
+    "update": {"--id"},
+    "transition": {"--id"},
+}
 SHELL_SYNTAX = set(";&|<>()$`\\\n\r")
 
 
@@ -88,19 +89,20 @@ def command_target(command):
         tokens = shlex.split(command)
     except ValueError:
         return None
-    if len(tokens) < 4 or tokens[:3] != ["acli", "jira", "workitem"]:
+    if len(tokens) < 4 or tokens[:3] != ["twg", "jira", "workitem"]:
         return None
     sub, args = tokens[3], tokens[4:]
     flags = ALLOWED_FLAGS.get(sub)
     if flags is None:
         return None
+    key_flags = KEY_FLAGS[sub]
 
     targets = []
     i = 0
     while i < len(args):
         arg = args[i]
         name, eq, inline = arg.partition("=") if arg.startswith("-") else (arg, "", "")
-        if name in KEY_FLAGS:
+        if name in key_flags:
             if eq:
                 targets.append(inline)
             elif i + 1 < len(args):
@@ -117,7 +119,7 @@ def command_target(command):
                 return None
         elif arg.startswith("-"):
             return None
-        elif sub == "view":
+        elif sub == "get":
             targets.append(arg)
         else:
             return None
@@ -148,7 +150,7 @@ def main():
     if event != "PreToolUse" or payload.get("tool_name") != "Bash":
         return
     command = (payload.get("tool_input") or {}).get("command") or ""
-    if "acli" not in command:
+    if "twg" not in command:
         return
     target = command_target(command.strip())
     if target and target in granted_keys(session_id):

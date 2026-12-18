@@ -10,7 +10,7 @@ description: >-
   local branch `worktree-<argument>`. Reports what the worktree inherited
   (`.worktreeinclude` copies, symlinked node_modules) and whether its `.env` still
   points at the main checkout's stack. If the argument is a JIRA key (e.g.
-  ABC-123, PROJ-1505), also loads that story with the Atlassian CLI (`acli`) when
+  ABC-123, PROJ-1505), also loads that story with the Teamwork Graph CLI (`twg`) when
   available, summarizes the implementation ask, assigns the ticket to the user and
   moves it to In Progress. Also renames the session to the
   argument (the same effect as `/rename <NAME>`) so it's easy to find in `/resume`,
@@ -20,8 +20,8 @@ description: >-
 license: MIT
 compatibility: >-
   Requires a git repo (EnterWorktree branches off a fresh origin default; honors
-  worktree.baseRef: fresh). JIRA loading is optional and needs the Atlassian CLI
-  (`acli`) installed and authenticated (`acli auth login`). EnterWorktree is
+  worktree.baseRef: fresh). JIRA loading is optional and needs the Teamwork Graph
+  CLI (`twg`) installed and authenticated (`twg login`). EnterWorktree is
   deferred — load it via ToolSearch before calling.
 argument-hint: "<worktree/branch name — a JIRA key like ABC-123, or any slug like random-misc>"
 disable-model-invocation: true
@@ -53,7 +53,7 @@ user types another word.
    `/start-session <KEY>` is the user's go-ahead for both the assign and the transition,
    so do not ask again.
 4. **Degrade gracefully.** JIRA loading is a bonus, not a gate. If the argument isn't a
-   ticket, or `acli` is missing or unauthenticated, skip that step with a one-line note
+   ticket, or `twg` is missing or unauthenticated, skip that step with a one-line note
    and still deliver the worktree.
 5. **Rename the session to `NAME`.** `/rename` is a user-typed command with no callable
    tool. What actually makes a name show up in `/resume` is a `custom-title` record
@@ -69,7 +69,7 @@ user types another word.
    *"too complex to verify that it stays inside the worktree; break it into plain,
    separate commands."* It rejects `;` and `&&` chains, `$(…)` substitution, and
    heredocs — **even when every component is read-only**, and even for a bare
-   `acli jira workitem view`. No permission rule can pre-empt it. So after Phase 2,
+   `twg jira workitem get`. No permission rule can pre-empt it. So after Phase 2,
    never join commands: issue them as separate Bash calls, in parallel in a single
    message where they're independent. That costs no extra turns; a refusal costs
    several.
@@ -198,21 +198,21 @@ All read-only. Do not run `docker`, `just migrate`, or any stack command to dete
 
 ### Phase 3 — Load the JIRA story (only if `NAME` is a ticket)
 
-1. Fetch the story with the Atlassian CLI, uppercased key, one call on one line (a
+1. Fetch the story with the Teamwork Graph CLI, uppercased key, one call on one line (a
    `\` continuation loses the bundled pre-approval; see "Reducing permission prompts"):
 
    ```bash
-   acli jira workitem view <KEY> --json --fields "summary,issuetype,status,assignee,priority,description,parent,issuelinks"
+   twg jira workitem get <KEY> -o json --fields "summary,issuetype,status,assignee,priority,description,parent,issuelinks"
    ```
 
-   Do **not** reach for the Atlassian MCP server — it is disabled, and
-   `mcp__plugin_atlassian_atlassian__*` tools no longer exist.
+   The issue is `.data[0]`. Do **not** reach for `acli` or the Atlassian MCP server —
+   both are denied, and `mcp__plugin_atlassian_atlassian__*` tools do not exist.
 2. If the command fails, note it in one line and go to Phase 4 — never block the
    worktree on it:
-   - `command not found` → "acli not installed; skipping story load".
-   - `unauthorized: use 'acli auth login'` → "acli not authenticated; skipping story
-     load — run `! acli auth login`". Do not run `acli auth login` yourself; it is an
-     interactive browser flow.
+   - `command not found` → "twg not installed; skipping story load".
+   - Authentication error → "twg not authenticated; skipping story load — run
+     `! twg login`". Do not run `twg login` yourself; it is an interactive browser
+     flow.
    - Unknown key or permissions → report the error verbatim in one line.
 3. Read the issue and distill it — do not dump the raw payload. The `description` comes
    back as Atlassian Document Format (ADF) JSON, so read the text out of the node tree
@@ -232,11 +232,11 @@ Assign the ticket to the user and move it to In Progress. Use the `status` and
 - **Otherwise**, issue these as two separate, parallel Bash calls (Principle 6):
 
   ```bash
-  acli jira workitem assign --key <KEY> --assignee "@me" --yes
+  twg jira workitem update --id <KEY> --assignee me -o json
   ```
 
   ```bash
-  acli jira workitem transition --key <KEY> --status "In Progress" --yes
+  twg jira workitem transition --id <KEY> --transition-id "In Progress" -o json
   ```
 
   Skip the transition when `status.name` is already `In Progress`. Run the assign even
@@ -245,7 +245,7 @@ Assign the ticket to the user and move it to In Progress. Use the `status` and
   ticket is worth a line.
 
 A failure here is a one-line note, never a stop. The usual one is a workflow with no
-transition to a status named `In Progress` from the current status; report acli's
+transition to a status named `In Progress` from the current status; report twg's
 error verbatim and leave the status alone. Do not try other status names.
 
 ### Phase 3.5 — Recall project memory
@@ -294,16 +294,16 @@ gives the next instruction.
 
 The JIRA calls need no settings. The bundled `hooks/jira-ticket-grant.py` records the
 key typed after `/start-session` and approves, for the rest of that session,
-`acli jira workitem view`, `assign` and `transition` commands whose only target is that
-key. It approves nothing that can reach another ticket (`--jql`, `--filter`,
-`--from-file`, comma-separated keys), no other subcommand, and no line containing shell
-syntax (`;`, `&&`, `|`, `$`, `\`, newlines). Any other `assign` or `transition` gets
-an `ask` from the hook, so it still prompts; other commands go through the normal
+`twg jira workitem get`, `update --assignee` and `transition` commands whose only target
+is that key. It approves nothing that can reach another ticket (repeated or
+comma-separated targets, `--variables-json`, `--site`), no other subcommand or field, and
+no line containing shell syntax (`;`, `&&`, `|`, `$`, `\`, newlines). Any other `update`
+or `transition` gets an `ask` from the hook, so it still prompts; other commands go through the normal
 permission flow.
 
 `ask` and deny rules in settings win over the hook's approval. An `ask` rule such as
-`Bash(acli jira workitem assign *)` therefore brings back the prompt even for the
-granted key. Remove `assign` and `transition` ask rules; the hook already prompts for
+`Bash(twg jira workitem update *)` therefore brings back the prompt even for the
+granted key. Remove `update` and `transition` ask rules; the hook already prompts for
 every target except the granted one.
 
 Everything else is gated by the user's own `settings.json`. To run the rest without
@@ -333,8 +333,8 @@ not this list.
   rejects `;`, `&&`, `$(…)` and heredocs regardless of how harmless the components are
   — it is a static-analysis gate, not a permission check, so no allow rule and no
   permission mode gets past it. Split the call (Principle 6).
-- **`acli` is a shell command, not a tool.** There is nothing to ToolSearch for; the
-  Atlassian MCP server is disabled and its `mcp__plugin_atlassian_atlassian__*` tools do
+- **`twg` is a shell command, not a tool.** There is nothing to ToolSearch for; the
+  Atlassian MCP server is denied and its `mcp__plugin_atlassian_atlassian__*` tools do
   not exist.
 - **Already in a worktree → EnterWorktree refuses** a new `name`. Don't nest; surface it.
 - **Name rules are strict.** Spaces, `@`, `:` and other punctuation are rejected. Fix
