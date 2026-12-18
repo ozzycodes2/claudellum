@@ -15,7 +15,7 @@ description: >-
   moves it to In Progress. Also renames the session to the
   argument (the same effect as `/rename <NAME>`) so it's easy to find in `/resume`,
   sets the terminal tab title to it,
-  and recalls the project's focus and lessons from trivia and Hindsight via
+  and recalls the project's focus and lessons from trivia via
   session-mgmt:recall-focus. Then stops and waits — it sets up the workspace and context, it does not implement.
 license: MIT
 compatibility: >-
@@ -251,8 +251,7 @@ error verbatim and leave the status alone. Do not try other status names.
 ### Phase 3.5 — Recall project memory
 
 Invoke `session-mgmt:recall-focus` with the Skill tool, in the new worktree, and run
-its steps 1–5 only: derive the slug, detect trivia and Hindsight, recall the seeds and
-lessons from both stores. When a ticket was loaded, its implementation ask stands in for
+its steps 1–5 only: derive the slug, detect trivia, recall the seeds and lessons. When a ticket was loaded, its implementation ask stands in for
 the focus's NEXT when choosing themes and probes.
 
 Two overrides, because this skill sets up and stops:
@@ -264,8 +263,7 @@ Two overrides, because this skill sets up and stops:
   `git rev-parse --path-format=absolute --git-common-dir` as separate calls, then take
   the basename of the result's parent and normalise it yourself.
 
-Either store missing is a one-line note, as `recall-focus` says; both missing is one
-line too. Never block the report on it.
+Trivia missing is a one-line note, as `recall-focus` says. Never block the report on it.
 
 ### Phase 4 — Report once, then stop
 
@@ -284,10 +282,10 @@ This is the *only* narration Phases 0-3.5 produce. Print a short summary, then w
   changed hands), status moved from <old> to In Progress, or why either was skipped.
 - If not a ticket, or JIRA skipped: say so in one line.
 - Recalled memory, from Phase 3.5: the current focus in a sentence or two and the lessons
-  that bear on it, each marked "(trivia)" or "(Hindsight)", with any disagreement named.
+  that bear on it.
 - End with an explicit handoff that asks whether the recalled focus (or the ticket) is
   this session's work, e.g. *"Workspace ready. Last focus was X; still the plan?"*
-- Last line: `Sources — trivia: <items or none> · Hindsight: <items or none>`.
+- Last line: `Sources — trivia: <items or none>`.
 
 **Then stop.** Do not begin implementation, exploration, or planning until the user
 gives the next instruction.

@@ -2,7 +2,7 @@
 name: write-handoff
 description: >-
   Write a handoff document that lets a fresh agent continue this session's work,
-  and record it in both memory stores (trivia and Hindsight). Use only when the
+  and record where it lives in trivia memory. Use only when the
   user explicitly asks by name: "write a handoff", "run write-handoff",
   "/session-mgmt:write-handoff". Never invoke on your own judgment, even when
   context is filling up; suggest it and wait.
@@ -13,12 +13,12 @@ argument-hint: "What will the next session be used for?"
 # Write Handoff
 
 Compact the current session into a file a fresh agent can pick up, then note
-where it lives in trivia and Hindsight. The companion `session-mgmt:read-handoff`
+where it lives in trivia. The companion `session-mgmt:read-handoff`
 reads it back, but the next reader may be another tool or a human, so the file
 carries everything itself.
 
 **Core rule:** the document stands alone. The reader cannot see this
-conversation, this skill or either memory store. Point at artifacts by path or
+conversation, this skill or trivia. Point at artifacts by path or
 URL; spend the document's own words on state, decisions and the *why* behind
 them.
 
@@ -39,29 +39,20 @@ First match wins:
    replaced by hyphens.
 4. Outside git, the working-directory basename.
 
-### 2. Detect the stores
+### 2. Detect trivia
 
-Each store is checked on its own. Neither check depends on the other.
+**Trivia mode:** trivia MCP tools are present AND this returns that exact
+mnemonic:
 
-- **Trivia mode:** trivia MCP tools are present AND this returns that exact
-  mnemonic:
+```
+recall("<slug>/trivia-bootstrapped", limit = 1)
+```
 
-  ```
-  recall("<slug>/trivia-bootstrapped", limit = 1)
-  ```
+A miss means the project was never bootstrapped; point at
+`trivium:project-trivia-setup` and seed nothing here.
 
-  A miss means the project was never bootstrapped; point at
-  `trivium:project-trivia-setup` and seed nothing here.
-- **Hindsight mode:** `mcp__hindsight__*` tools are present. If they are
-  deferred, load them with ToolSearch first.
-
-**Trivia unavailable:** skip every trivia step below with a one-line note; the
-other store still runs.
-
-**Hindsight unavailable:** skip every Hindsight step below with a one-line note;
-the other store still runs.
-
-If both are unavailable, the file alone is the handoff.
+**Trivia unavailable:** skip every trivia step below with a one-line note. The
+file alone is the handoff.
 
 ### 3. Offer a retro (trivia mode)
 
@@ -160,30 +151,13 @@ memorize(
 Repeat handoffs converge on this one pointer, because trivia merges mnemonics
 this close. It always names the latest file.
 
-### 9. Hindsight ingest (Hindsight mode)
+### 9. Offer a focus update (trivia mode)
 
-```
-hindsight_ingest_document(
-  title   = "Handoff <yyyy-mm-dd hh:mm>: <one-line summary>",
-  content = <the saved document>
-)
-```
+If the session changed what the project is working toward, offer to `edit` the
+`<slug>/current-focus` memory. The file holds fine-grained state; the focus
+holds the headline.
 
-Pass the redacted text exactly as saved, never the pre-redaction draft.
-
-### 10. Offer a focus update (both stores)
-
-If the session changed what the project is working toward, offer both of these
-in one question:
-
-- Trivia: `edit` the `<slug>/current-focus` memory.
-- Hindsight: `hindsight_capture_initiative`, adding `relates_to_page_id` when
-  the initiative's page exists (find it with `hindsight_search_knowledge_pages`).
-
-The file holds fine-grained state; these hold the headline. Do either, both or
-neither as the user answers.
-
-### 11. Report
+### 10. Report
 
 State the path, then give the line to paste into whatever agent resumes:
 
@@ -197,12 +171,11 @@ skill-aware route.
 Last line of the report, always:
 
 ```
-Sources — trivia: <items or none> · Hindsight: <items or none>
+Sources — trivia: <items or none>
 ```
 
-List what each store contributed to this handoff (a retro it prompted, the
-pointer written, the document ingested, a focus or initiative edit). Write
-`none` for a skipped or silent store.
+List what trivia contributed to this handoff (a retro it prompted, the pointer
+written, a focus edit). Write `none` when trivia was skipped or silent.
 
 ## Anti-patterns
 
@@ -211,26 +184,21 @@ pointer written, the document ingested, a focus or initiative edit). Write
 | Paste diff, spec or plan text into the document | The artifact is the source of truth; a copy goes stale. Link it. |
 | Write a path without `ls`-checking it | An unsaved path wastes the next agent's time. |
 | Address the reader as a specific agent | It may be a human or another tool. Host advice belongs in the skill-aware section. |
-| Write to either store before Redact | Both stores keep the text; a leaked secret there is hard to remove. |
-| Let one store's absence stop the other | Each runs independently; skip with a note and carry on. |
-| Seed memories beyond the pointer and the ingest | Lessons belong to the retro; bootstrap belongs to project setup. |
+| Write to trivia before Redact | Trivia keeps the text; a leaked secret there is hard to remove. |
+| Seed memories beyond the pointer | Lessons belong to the retro; bootstrap belongs to project setup. |
 | Open with the story of the session | Next steps come first; the history is second. |
 
 ## Example
 
 ```
 User: write a handoff; tomorrow I finish the retry logic
-You: [slug from Cargo.toml: fetch-queue; recall hit -> trivia mode;
-      mcp__hindsight__ tools loaded -> Hindsight mode]
+You: [slug from Cargo.toml: fetch-queue; recall hit -> trivia mode]
      [one lesson (select! ordering bug) -> suggest trivium:session-retro; user declines]
      [./tmp exists -> writes tmp/handoff-2026-08-13-1642.md; ls-checks the two
       artifact paths; redacts a staging DB URL to "$STAGING_DB from 1Password"]
      [memorize pointer "fetch-queue/handoff" with tags project:fetch-queue, handoff]
-     [hindsight_ingest_document: "Handoff 2026-08-13 16:42: fetch-queue retry
-      backoff done, jitter untested"]
-     [asks about focus: trivia current-focus edit and an initiative update for
-      ABC-123 with relates_to_page_id; user accepts both]
+     [asks about a current-focus edit; user accepts]
      Handoff written to tmp/handoff-2026-08-13-1642.md.
      Read tmp/handoff-2026-08-13-1642.md and continue the work it describes.
-     Sources — trivia: handoff pointer, current-focus edit · Hindsight: handoff document, ABC-123 initiative
+     Sources — trivia: handoff pointer, current-focus edit
 ```

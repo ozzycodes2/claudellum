@@ -5,8 +5,7 @@ description: >-
   matches it, and resume the work it describes. Use only when the user explicitly
   asks by name: "read the handoff", "pick up the handoff", "resume from the
   handoff", "/session-mgmt:read-handoff". Never invoke on your own judgment.
-  Looks for the handoff in trivia memory, in Hindsight knowledge pages, then on
-  disk, and asks both stores at the same steps so their recall can be compared.
+  Looks for the handoff through its trivia memory pointer, then on disk.
 license: MIT
 ---
 
@@ -16,7 +15,7 @@ Locate the handoff written by `write-handoff`, verify the world still matches it
 and continue from its "Next steps." Counterpart of `write-handoff`.
 
 **Core principle:** the document describes the world as it was when written. The
-file is the authority; the stores only point at it. Verify before trusting, and
+file is the authority; the trivia pointer only names it. Verify before trusting, and
 report drift instead of acting on stale instructions.
 
 ## When to use
@@ -37,40 +36,30 @@ into hyphens; outside git, the working-directory basename.
 A trivia recall whose mnemonic does not start with `<slug>/` is a miss, not a
 pointer.
 
-### 2. Detect each store
+### 2. Detect trivia
 
-The two checks are independent.
-
-- **Trivia:** trivia MCP tools are present AND `recall("<slug>/trivia-bootstrapped", limit = 1)`
-  returns an exact hit.
-- **Hindsight:** `mcp__hindsight__*` tools are present. If they are deferred, load
-  them with ToolSearch first.
+Trivia is available when its MCP tools are present AND
+`recall("<slug>/trivia-bootstrapped", limit = 1)` returns an exact hit.
 
 **Trivia unavailable:** skip every trivia step below with a one-line note; the
-other store still runs.
-
-**Hindsight unavailable:** skip every Hindsight step below with a one-line note;
-the other store still runs.
+disk candidates still run.
 
 ### 3. Locate the handoff
 
-Gather candidates in this order. Run both store lookups even if the first hits, so
-each store gets asked.
+Gather candidates in this order. Check the disk even if the pointer hits.
 
 1. **Trivia pointer.** `recall("<slug>/handoff", limit = 1)`. The memory names a path.
-2. **Hindsight page.** `hindsight_search_knowledge_pages("handoff <slug>")`. Read
-   the hit for the path it names.
-3. **`./tmp/handoff-*.md`**, newest. Match the pattern; tmp holds plenty that is
+2. **`./tmp/handoff-*.md`**, newest. Match the pattern; tmp holds plenty that is
    not a handoff.
-4. **`.claude/relay/handoff-*.md`**, newest.
+3. **`.claude/relay/handoff-*.md`**, newest.
 
-A store hit counts only if the file it names exists. If a pointer names a missing
+A pointer counts only if the file it names exists. If a pointer names a missing
 file, tell the user it is stale and fall through to the next candidate.
 
 Among surviving candidates the newest by filename timestamp
 (`handoff-<yyyy-mm-dd>-<hhmm>.md`) wins. Name the others so the user can redirect
-you. A Hindsight page may surface an older handoff than the one on disk; the file
-timestamp decides, not which store found it.
+you. The pointer may name an older handoff than the newest on disk; the file
+timestamp decides.
 
 Nothing anywhere: say so plainly and stop. There is nothing to summarize.
 
@@ -95,59 +84,53 @@ mismatch the same way.
   `session-mgmt:recall-focus` to layer current focus and lessons on top of the
   handoff. Older handoffs may name `session-start` there; treat that as
   `recall-focus`.
-- Recall any trivia memories the doc names, and run a
-  `hindsight_search_knowledge_pages` query for any topic it names.
+- Recall any trivia memories the doc names.
 - Continue from the document's "Next steps."
 
-### 6. Offer cleanup, all or none
+### 6. Offer cleanup, both or neither
 
 When the handoff is absorbed, offer these together as one choice:
 
 1. Delete the handoff file.
 2. Trivia: edit `<slug>/handoff` to say it was consumed on `<date>`, or delete it.
-3. Hindsight: `hindsight_ingest_document(title = "Correction: handoff consumed", content = <path, date, "no live handoff">)`.
 
-If the user declines, leave the file and both stores untouched. A pointer to a
-deleted file is this skill's main failure mode, so never do a subset.
+If the user declines, leave the file and the pointer untouched. A pointer to a
+deleted file is this skill's main failure mode, so never do just one.
 
 ### 7. Report
 
 End the report with a single line:
 
-`Sources — trivia: <items or none> · Hindsight: <items or none>`
+`Sources — trivia: <items or none>`
 
-List what each store contributed (pointer, page, memories recalled).
+List what trivia contributed (pointer, memories recalled).
 
 ## Anti-patterns
 
 | Don't | Why |
 | --- | --- |
 | Take the newest file in tmp regardless of name | tmp holds scratch files. Only `handoff-*.md` is a handoff. |
-| Trust a store hit without checking the file | The file may be gone. Stale pointer: say so, fall through. |
-| Let the store that found it pick the winner | Newest filename timestamp wins, whichever store surfaced it. |
-| Skip one store because the other hit | The comparison needs both asked at the same steps. |
+| Trust the pointer without checking the file | The file may be gone. Stale pointer: say so, fall through. |
+| Let the pointer pick the winner | Newest filename timestamp wins, whether trivia or the disk scan found it. |
 | Act before the drift check | The repo may have moved on; you would redo or resurrect work. |
-| Clean up only some of file, pointer, correction | They must agree. All or none. |
+| Clean up only the file or only the pointer | They must agree. Both or neither. |
 | Invent context when nothing is found | Report it and let the user steer. |
 
 ## Example
 
 ```
 User: resume from the handoff
-You: [slug: fetch-queue; trivia bootstrapped; Hindsight tools present]
+You: [slug: fetch-queue; trivia bootstrapped]
      [trivia recall("fetch-queue/handoff") -> tmp/handoff-2026-08-13-1642.md, exists]
-     [Hindsight page "handoff fetch-queue" -> same path]
      [git log --oneline 4f3a2c1..HEAD -> one commit, touching src/retry.rs]
-     Found yesterday's handoff (tmp/handoff-2026-08-13-1642.md), named by both
-     stores: retry logic half-done, backoff working, jitter untested. One commit
+     Found yesterday's handoff (tmp/handoff-2026-08-13-1642.md): retry logic half-done, backoff working, jitter untested. One commit
      since touches src/retry.rs, so "In progress" may be partly done.
      [runs the doc's Verify state commands -> pass]
      [doc asks for focus; invokes session-mgmt:recall-focus -> matches]
      Next step: property-test the jitter distribution. Starting there.
      [... work ...]
-     Delete the file, mark fetch-queue/handoff consumed, and ingest the
-     "Correction: handoff consumed" note?
+     Delete the file and mark fetch-queue/handoff consumed?
 User: yes
-You: [all three done]
-     Sources — trivia: fetch-queue/handoff · Hindsight: handoff page for fetch-queue
+You: [both done]
+     Sources — trivia: fetch-queue/handoff
 ```

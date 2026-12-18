@@ -17,29 +17,27 @@ Manage the lifecycle of a Claude Code working session — open one cleanly with
   (in accept-edits mode — see [Permission mode](#permission-mode)), then quit the CLI, so you
   can wrap up with a single command and get a clean machine back.
 - **`recall-focus`** — open a session by recalling the project's current focus and
-  lessons from both memory stores, verifying the focus's forward claims against the code,
+  lessons from trivia memory, verifying the focus's forward claims against the code,
   confirming direction, and entering plan mode.
 - **`write-handoff`** / **`read-handoff`** — hand a half-finished session to a fresh
   agent through a standalone document, and resume from it with a drift check.
 
-## Memory skills: trivia and Hindsight
+## Memory skills: trivia
 
 `recall-focus`, `write-handoff` and `read-handoff` replace `trivium:session-start`,
-`relay:handoff` and `relay:pickup`. They ask [trivia](https://github.com/chrisdickinson/trivia)
-and Hindsight at the same steps, so neither store is favoured by the instructions alone.
-Each store is optional: one that is missing is skipped with a note and the other still
-runs.
+`relay:handoff` and `relay:pickup`, reading and writing
+[trivia](https://github.com/chrisdickinson/trivia) memory. Trivia is optional: when it is
+missing, each skill skips its memory steps with a note, and a handoff is the file alone.
 
-| Step | Trivia | Hindsight |
-|---|---|---|
-| Write a handoff | `memorize` the `<slug>/handoff` pointer | `hindsight_ingest_document` with the document |
-| Find a handoff | `recall` the pointer | `hindsight_search_knowledge_pages` |
-| Finish a pickup | mark the pointer consumed | ingest `Correction: handoff consumed` |
-| Recall focus and lessons | `recall` focus, conventions, hubs, probes | page search on the same topics; `hindsight_reflect` only when pages come back empty |
-| Rate what helped | `rate` | cite with the `From Hindsight memory` blockquote |
+| Step | Trivia |
+|---|---|
+| Write a handoff | `memorize` the `<slug>/handoff` pointer |
+| Find a handoff | `recall` the pointer, then scan `./tmp/` and `.claude/relay/` |
+| Finish a pickup | mark the pointer consumed |
+| Recall focus and lessons | `recall` focus, conventions, hubs, probes |
+| Rate what helped | `rate` |
 
-Each skill ends its report with `Sources — trivia: … · Hindsight: …`, naming what each
-store contributed.
+Each skill ends its report with `Sources — trivia: …`, naming what trivia contributed.
 
 ```
 > what were we working on?

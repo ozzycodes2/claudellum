@@ -1,24 +1,20 @@
 ---
 name: recall-focus
 description: >-
-  Open a working session by recalling what the project already knows, from both
-  trivia and Hindsight memory. Use at the start of a session, when the user says
-  "let's get started", "what were we working on", "let's pick this back up", or
+  Open a working session by recalling what the project already knows from trivia
+  memory. Use at the start of a session, when the user says "let's get started",
+  "what were we working on", "let's pick this back up", or
   "/session-mgmt:recall-focus", or before a meaningful chunk of work. Recalls the
-  project's current focus and conventions, the lessons that bear on it from each
-  store, verifies the focus's forward claims against the code, confirms direction
-  with the user, then enters plan mode with the lessons carried forward. Each
-  store is detected and queried independently, so either can be missing.
+  project's current focus and conventions and the lessons that bear on it,
+  verifies the focus's forward claims against the code, confirms direction with
+  the user, then enters plan mode with the lessons carried forward.
 license: MIT
 ---
 
 # Recall Focus
 
-Read the project's memory before acting, then plan. Two stores hold it: trivia
-(mnemonic-keyed `recall`) and Hindsight (knowledge pages). Both are asked at
-the same moments so their recall can be compared fairly; every trivia step has
-a Hindsight step beside it. This is the reading half of `trivium:session-retro`
-and of `write-handoff`.
+Read the project's trivia memory before acting, then plan. This is the reading
+half of `trivium:session-retro` and of `write-handoff`.
 
 **Core principle:** load the few memories that matter for today's work, not
 everything tagged for the project. Walk in reminded, not buried.
@@ -57,9 +53,7 @@ run one untagged `recall("trivia-bootstrapped <repo name>", limit = 3)`. A
 returned `<slug>/trivia-bootstrapped` mnemonic gives the real slug; record it
 with `git config trivia.slug <slug>` so the next session derives it.
 
-### 2. Detect each store, independently
-
-**Trivia:**
+### 2. Detect trivia
 
 ```
 recall(query = "<slug>/trivia-bootstrapped", tags = ["project:<slug>"], limit = 1)
@@ -74,22 +68,13 @@ leave the missing sentinel, `overview` and `conventions` for the closing retro
 or `trivium:project-trivia-setup`. If the sentinel and the focus are both
 absent, point at `trivium:project-trivia-setup`.
 
-**Hindsight:** the store is available when `mcp__hindsight__*` tools are
-present (deferred tools: load them with ToolSearch first). No further probe.
-
-**Trivia unavailable:** skip every trivia step below with a one-line note
-("trivia not bootstrapped, skipping trivia recall"); the other store still runs.
-
-**Hindsight unavailable:** skip every Hindsight step below with a one-line note
-("no Hindsight tools in this repo, skipping Hindsight recall"); the other store
-still runs.
-
-Never fabricate context. If both stores are empty or unavailable, say so and
-go straight to confirming direction with the user.
+**Trivia unavailable** (no trivia tools, or nothing recorded): say so in one
+line and go straight to confirming direction with the user. Never fabricate
+context.
 
 ### 3. Recall the seeds
 
-Trivia, exact mnemonic, one tag:
+Exact mnemonic, one tag:
 
 ```
 recall(query = "<slug>/current-focus", tags = ["project:<slug>"], limit = 1)
@@ -100,22 +85,10 @@ The result is the seed only if its `mnemonic` matches exactly. One tag per
 call: trivia's tag filter is OR, so a second tag widens the net to every
 project using it, and another project's seed can outrank this one's.
 
-Hindsight, beside them:
-
-```
-hindsight_search_knowledge_pages("<project> current focus and initiatives")
-hindsight_search_knowledge_pages("<project> conventions")
-```
-
-Read each matching page with `hindsight_read_knowledge_page(page_id)`. Take
-the best match per query, not every hit.
-
 ### 4. Recall the lessons
 
 From the focus's FRONTIER and NEXT, name the one or two themes the session
-will work in.
-
-**Trivia.** Recall each theme's hub by exact mnemonic:
+will work in. Recall each theme's hub by exact mnemonic:
 
 ```
 recall(query = "<slug>/habits/<theme>", tags = ["project:<slug>"], limit = 1)
@@ -139,33 +112,17 @@ lesson no probe returned, probe once more with `full_text_search` on a word
 from its handle; a lesson that stays unfindable is a reason to suggest
 `trivium:memory-gardening`. Never dump `recall(tags = ["project:<slug>"])`.
 
-**Hindsight.** The same two probes as code:
-
-```
-hindsight_search_knowledge_pages("<the NEXT sentence, in plain words>")
-hindsight_search_knowledge_pages("<the mechanism NEXT touches>")
-```
-
-Skip the second when NEXT names no mechanism. Read only the pages that match.
-
-Then `hindsight_reflect("<what should I know before doing NEXT>")` ONLY if the
-page searches returned nothing usable. It is slow (minutes) and synthesises
-rather than retrieves; never call it when a page already answered.
-
 ### 5. Confirm the focus with the user
 
 Summarise the recalled FRONTIER in one or two sentences and surface the hub
-lines, spokes or pages that bear on it ("last time we learned X"). Attribute
-each point to its store, so the user can see which one carried it: "(trivia)"
-or "(Hindsight)". Where the stores disagree, say so; do not pick silently.
-Ask: **is this what you want to work on this session?** If the user redirects,
-re-run step 4 against the new focus before planning.
+lines or spokes that bear on it ("last time we learned X"). Ask: **is this
+what you want to work on this session?** If the user redirects, re-run step 4
+against the new focus before planning.
 
 ### 6. Verify the NEXT claims before they enter the plan
 
-Each NEXT and FOLLOW-UPS item, from either store, is a claim written at ship
-time from a tired mental model. Check it at its source before it becomes a
-plan step:
+Each NEXT and FOLLOW-UPS item is a claim written at ship time from a tired
+mental model. Check it at its source before it becomes a plan step:
 
 - The host's startup git block is a snapshot from when the conversation began.
   Run `git fetch` and `git status -sb` yourself before trusting branch, HEAD or
@@ -192,9 +149,9 @@ Fan this out to a subagent when the host provides one and several specs or
 types need reading. Done when every item the plan depends on has been read at
 its source.
 
-**Trivia tombstone.** An item found already shipped gets `shipped <hash>`
-now, so the next session does not re-plan it. Edit by round trip, never by
-rewriting from memory:
+**Tombstone.** An item found already shipped gets `shipped <hash>` now, so the
+next session does not re-plan it. Edit by round trip, never by rewriting from
+memory:
 
 1. `export` `<slug>/current-focus` to a scratch directory.
 2. Patch `shipped <hash>` onto that line in a copy of the exported file.
@@ -204,88 +161,60 @@ rewriting from memory:
 6. Repeat the step 3 recall: done when the exact mnemonic returns with its
    tags and the rest of the focus is intact.
 
-**Hindsight correction.** If a page claims something is shipped or pending and
-the code says otherwise, ingest the fix rather than leaving the page to
-mislead the next session:
+The tombstone is a write the user did not ask for: state it and proceed only
+when the user agrees, or when the claim is unambiguous from the code.
 
-```
-hindsight_ingest_document(title = "Correction: <topic>",
-                          content = "<page> says <claim>; code at <sha> shows <fact>.")
-```
+### 7. Rate what helped
 
-Both corrections are writes the user did not ask for: state them and proceed
-only when the user agrees, or when the claim is unambiguous from the code.
-
-### 7. Rate and credit what helped
-
-Trivia: `rate` the recalled hubs and spokes up if they shaped the direction,
-down if they were noise. Ranking learns from it, which keeps the caps
-meaningful.
-
-Hindsight has no rating tool. Credit it instead: any reply content drawn from
-a page opens with a blockquote:
-
-```
-> 🧠 **From Hindsight memory (<page>)** — <facts>
-```
-
-Quote only what the page said; keep your own inference outside the blockquote.
+`rate` the recalled hubs and spokes up if they shaped the direction, down if
+they were noise. Ranking learns from it, which keeps the caps meaningful.
 
 ### 8. Plan before editing
 
 Use the host's plan mode when available; otherwise present and maintain a plan
-before touching files. The plan must carry lessons from both stores forward
-explicitly: "we hit Y last time (trivia hub `rendering`), so the plan avoids
-it by doing Z." That is the payoff: lessons shape the design before code.
+before touching files. The plan must carry the lessons forward explicitly: "we
+hit Y last time (hub `rendering`), so the plan avoids it by doing Z." That is
+the payoff: lessons shape the design before code.
 
 End the final report with one line, always present:
 
 ```
-Sources — trivia: <items or none> · Hindsight: <items or none>
+Sources — trivia: <items or none>
 ```
 
-List the hubs, spokes or pages that shaped the plan; write `none` for a store
-that was unavailable or contributed nothing.
+List the hubs and spokes that shaped the plan; write `none` when trivia was
+unavailable or contributed nothing.
 
 ## Anti-patterns
 
 | Don't | Why |
 | --- | --- |
-| Query only one available store | The trial needs both asked at the same moments; a skipped store is a gap in the comparison. |
-| Treat one store's absence as a stop | Each is detected alone. Skip with a note and run the other. |
 | `recall` everything tagged `project:<slug>` | That is the universe. Load hubs, one task probe, one mechanism probe. |
 | Pass two tags to `recall` | OR semantics pull in other projects' seeds. |
-| Call `hindsight_reflect` first | Slow and synthesised. Page search first; reflect only when it returns nothing usable. |
-| Paraphrase Hindsight content without the blockquote | Unattributed recall cannot be told apart from your own inference. |
 | Plan against a NEXT item without reading its source | A stale pointer costs the session's first hour. |
 | Trust the host's startup git snapshot | Branch, HEAD and cleanliness drift during a session. |
 | Start editing before planning | Confirm, verify, plan, then act. |
 | Write a retro here | That is `trivium:session-retro`'s job; this skill reads, rates and tombstones. |
-| Fabricate context when both stores are empty | Say so, point at `trivium:project-trivia-setup`, ask the user. |
+| Fabricate context when trivia is empty | Say so, point at `trivium:project-trivia-setup`, ask the user. |
 
 ## Example
 
 ```
 User: what were we working on?
 You: [recall("ratatui-clock/trivia-bootstrapped", tags=["project:ratatui-clock"], limit=1) -> exact hit]
-     [mcp__hindsight__ tools present]
      [recall("ratatui-clock/current-focus", ..., limit=1)
         -> FRONTIER: flicker-free redraw landed (a1b2c3d).
            NEXT: add a second pane without reintroducing flicker.]
      [recall("ratatui-clock/conventions", ..., limit=1) -> edition 2021; themes: rendering]
-     [hindsight_search_knowledge_pages("ratatui-clock current focus") -> "Redraw initiative" page]
      [recall("ratatui-clock/habits/rendering", ..., limit=1) -> swap the buffer once per frame]
-     [hindsight_search_knowledge_pages("add a second pane without flicker") -> same redraw page]
-     Last session (trivia) you landed flicker-free redraw with one buffer swap
-     per frame, and the Hindsight redraw page agrees. NEXT says a second pane;
-     still the plan?
+     Last session you landed flicker-free redraw with one buffer swap per
+     frame. NEXT says a second pane; still the plan?
 User: yes.
 You: [git fetch; git status -sb -> clean on main]
      [git log --oneline -S "second_pane" -> nothing; unshipped]
      [rate habits/rendering up]
-     > 🧠 **From Hindsight memory (Redraw initiative)** — resize clears the back buffer.
      [enters plan mode]
      Plan: draw the second pane into the same back buffer, keep the single
      end-of-frame swap, re-test on resize.
-     Sources — trivia: habits/rendering · Hindsight: Redraw initiative
+     Sources — trivia: habits/rendering
 ```
