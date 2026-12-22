@@ -110,6 +110,20 @@ test('a failed program marks the run failed where it stopped', ON, async ($, on)
   await ui.unmount()
 })
 
+test('a typed /review:review opens the pane and starts the run', ON, async ($, on) => {
+  let opened = false
+  on('ui.open', () => ((opened = true), { value: { isPlaced: true } }))
+  on('command.run', () => ({ text: '' }))
+
+  await $.command.run({ command: 'review:review', args: URL } as Parameters<typeof $.command.run>[0])
+
+  expect(opened).toBe(true)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /acme\/widgets#42/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /Set up/ }))?.text).toBe('◉ Set up & capture PR')
+  await ui.unmount()
+})
+
 test('calls outside a review leave the pane empty', ON, async ($, on) => {
   on('tool.call', () => ({ result: {} }))
 

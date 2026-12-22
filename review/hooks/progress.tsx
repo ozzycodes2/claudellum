@@ -324,6 +324,13 @@ export const register: Register = (on, options) => {
   })
 
   // Bookkeeping failures are swallowed: the pane must never block the review.
+  // A typed /review:review runs as a command; the model's own invocation runs
+  // through the Skill tool. Each start only one of them.
+  on('command.run', { command: 'review:review' }, async ($, e, next) => {
+    await start($, prLabel(e.args)).catch(ignore)
+    return next(e)
+  })
+
   on('tool.call', async ($, e, next) => {
     if (e.agentId) return next(e)
 
