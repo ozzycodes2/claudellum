@@ -129,14 +129,7 @@ _SEVERITY_CONVENTIONAL = {
 _DEFAULT_CONVENTIONAL = ("thought", "")
 
 
-def conventional_prefix(finding: dict) -> str:
-    """Build a Conventional Comments prefix, e.g. ``issue (blocking)``.
-
-    A finding may set its own ``label`` and ``decoration``; invalid or missing
-    values fall back to the severity-derived defaults, so the returned prefix is
-    always a valid conventionalcomments.org label. The trailing ``:`` and
-    subject are added by callers.
-    """
+def _conventional(finding: dict) -> tuple[str, str]:
     sev_key = finding.get("severity", "")
     def_label, def_decoration = _SEVERITY_CONVENTIONAL.get(sev_key, _DEFAULT_CONVENTIONAL)
     label = str(finding.get("label", "")).strip().lower()
@@ -145,7 +138,33 @@ def conventional_prefix(finding: dict) -> str:
     decoration = str(finding.get("decoration", "")).strip().lower()
     if decoration not in CONVENTIONAL_DECORATIONS:
         decoration = def_decoration
+    return label, decoration
+
+
+def conventional_prefix(finding: dict) -> str:
+    """Build a Conventional Comments prefix, e.g. ``issue (blocking)``.
+
+    A finding may set its own ``label`` and ``decoration``; invalid or missing
+    values fall back to the severity-derived defaults, so the returned prefix is
+    always a valid conventionalcomments.org label. The trailing ``:`` and
+    subject are added by callers.
+    """
+    label, decoration = _conventional(finding)
     return f"{label} ({decoration})" if decoration else label
+
+
+def review_priority(finding: dict) -> tuple[bool, int, bool]:
+    """Sort key putting the findings an author must act on first.
+
+    GitHub lists a review's inline comments in the order the payload sends
+    them, so sorting by this key makes a reader meet blocking issues first and
+    nitpicks last. A ``nitpick`` sinks to the bottom whatever its severity;
+    otherwise higher severity leads, and blocking leads non-blocking within a
+    severity. Use with a stable sort so ties keep the pipeline's order.
+    """
+    label, decoration = _conventional(finding)
+    rank = _SEVERITY_RANK.get(finding.get("severity", ""), 0)
+    return (label == "nitpick", -rank, decoration != "blocking")
 
 
 def suggestion_fence(replacement: str) -> str:
@@ -1083,7 +1102,7 @@ class ReviewFormatter:
         if not findings:
             return ""
         lines = ["### Findings\n"]
-        for f in findings:
+        for f in sorted(findings, key=review_priority):
             sev_key = f.get("severity", "")
             sev = SEVERITY_LABELS.get(sev_key, "")
             icon = SEVERITY_ICONS.get(sev_key, "")
@@ -1137,44 +1156,47 @@ class ReviewFormatter:
         comments = []
         self._filtered_inline_count = 0
         self._suggestion_count = 0
-        for section in self.sections:
-            for finding in section.get("findings", []):
-                path = finding.get("path")
-                line = finding.get("line")
-                if not path or not line:
-                    continue
-                try:
-                    line_int = int(line)
-                except (ValueError, TypeError):
-                    continue
-                suggest = allow_suggestions and has_suggested_change(finding)
-                start_line = self._start_line(finding, line_int)
-                if diff_map is not None:
-                    anchored = suggest and self._range_in_diff(
-                        diff_map, path, start_line or line_int, line_int
-                    )
-                    if anchored:
-                        comment = {"path": path, "line": line_int, "side": "RIGHT"}
-                        if start_line:
-                            comment["start_line"] = start_line
-                            comment["start_side"] = "RIGHT"
-                    else:
-                        suggest = False
-                        position = diff_map.get((path, line_int))
-                        if position is None:
-                            self._filtered_inline_count += 1
-                            continue  # Finding stays in body summary, just not posted inline
-                        comment = {"path": path, "position": position}
-                else:
-                    comment = {"path": path, "line": line_int}
-                    if finding.get("side"):
-                        comment["side"] = finding["side"]
+        findings = sorted(
+            (f for section in self.sections for f in section.get("findings", [])),
+            key=review_priority,
+        )
+        for finding in findings:
+            path = finding.get("path")
+            line = finding.get("line")
+            if not path or not line:
+                continue
+            try:
+                line_int = int(line)
+            except (ValueError, TypeError):
+                continue
+            suggest = allow_suggestions and has_suggested_change(finding)
+            start_line = self._start_line(finding, line_int)
+            if diff_map is not None:
+                anchored = suggest and self._range_in_diff(
+                    diff_map, path, start_line or line_int, line_int
+                )
+                if anchored:
+                    comment = {"path": path, "line": line_int, "side": "RIGHT"}
                     if start_line:
                         comment["start_line"] = start_line
-                if suggest:
-                    self._suggestion_count += 1
-                comment["body"] = self._format_inline_body(finding, suggest=suggest)
-                comments.append(comment)
+                        comment["start_side"] = "RIGHT"
+                else:
+                    suggest = False
+                    position = diff_map.get((path, line_int))
+                    if position is None:
+                        self._filtered_inline_count += 1
+                        continue  # Finding stays in body summary, just not posted inline
+                    comment = {"path": path, "position": position}
+            else:
+                comment = {"path": path, "line": line_int}
+                if finding.get("side"):
+                    comment["side"] = finding["side"]
+                if start_line:
+                    comment["start_line"] = start_line
+            if suggest:
+                self._suggestion_count += 1
+            comment["body"] = self._format_inline_body(finding, suggest=suggest)
+            comments.append(comment)
         return comments
 
     @staticmethod

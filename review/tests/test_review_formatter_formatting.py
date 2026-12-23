@@ -270,6 +270,62 @@ class AllFindingsConventionalTest(unittest.TestCase):
         )
 
 
+class ReviewPriorityTest(unittest.TestCase):
+    """Comments post most-actionable first so GitHub lists them that way."""
+
+    def _titles(self, comments):
+        return [c["body"].split(":** ", 1)[1].split(" `", 1)[0] for c in comments]
+
+    def test_inline_comments_sort_by_severity_across_sections(self):
+        f = ReviewFormatter({"sections": [
+            {"findings": [
+                {"severity": "low", "title": "low", "path": "a.py", "line": 1},
+                {"severity": "medium", "title": "medium", "path": "a.py", "line": 2},
+            ]},
+            {"findings": [
+                {"severity": "critical", "title": "critical", "path": "b.py", "line": 3},
+                {"severity": "high", "title": "high", "path": "b.py", "line": 4},
+            ]},
+        ]})
+        self.assertEqual(
+            self._titles(f.extract_inline_comments()),
+            ["critical", "high", "medium", "low"],
+        )
+
+    def test_nitpick_label_sinks_below_any_severity(self):
+        f = ReviewFormatter({"sections": [{"findings": [
+            {"severity": "high", "label": "nitpick", "title": "nit", "path": "a.py", "line": 1},
+            {"severity": "medium", "title": "real", "path": "a.py", "line": 2},
+        ]}]})
+        self.assertEqual(self._titles(f.extract_inline_comments()), ["real", "nit"])
+
+    def test_blocking_leads_within_a_severity_and_ties_keep_order(self):
+        findings = [
+            {"severity": "medium", "title": "first", "path": "a.py", "line": 1},
+            {"severity": "medium", "decoration": "blocking", "title": "blocker",
+             "path": "a.py", "line": 2},
+            {"severity": "medium", "title": "second", "path": "a.py", "line": 3},
+        ]
+        f = ReviewFormatter({"sections": [{"findings": findings}]})
+        self.assertEqual(
+            self._titles(f.extract_inline_comments()), ["blocker", "first", "second"]
+        )
+
+    def test_unknown_severity_sorts_after_low(self):
+        f = ReviewFormatter({"sections": [{"findings": [
+            {"title": "unrated", "path": "a.py", "line": 1},
+            {"severity": "medium", "title": "rated", "path": "a.py", "line": 2},
+        ]}]})
+        self.assertEqual(self._titles(f.extract_inline_comments()), ["rated", "unrated"])
+
+    def test_body_findings_sort_by_priority(self):
+        rendered = ReviewFormatter({})._format_all_findings({"findings": [
+            {"severity": "low", "title": "Rename var"},
+            {"severity": "critical", "title": "SQL injection"},
+        ]})
+        self.assertLess(rendered.index("SQL injection"), rendered.index("Rename var"))
+
+
 class SuggestionFenceTest(unittest.TestCase):
     def test_wraps_replacement_in_a_suggestion_fence(self):
         self.assertEqual(
