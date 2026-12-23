@@ -11,11 +11,12 @@ is not one.
 From the repository root (`git rev-parse --show-toplevel`), find the files with
 `git ls-files` and read every one that covers a changed path:
 
-- Instructions: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
-  `CONTRIBUTING*`, `STYLEGUIDE*`, `.cursorrules`, `.cursor/rules/**`,
-  `agents/**`, `.agents/**`, and files under `docs/` whose names mention
-  standards, conventions, style, guidelines or contributing. A nested
-  `AGENTS.md` or `CLAUDE.md` covers only the paths beneath its directory.
+- Instructions: `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`,
+  `.github/copilot-instructions.md`, `CONTRIBUTING*`, `STYLEGUIDE*`,
+  `.cursorrules`, `.cursor/rules/**`, `agents/**`, `.agents/**`, and files
+  under `docs/` whose names mention standards, conventions, style, guidelines
+  or contributing. A nested `AGENTS.md`, `CLAUDE.md` or `REVIEW.md` covers
+  only the paths beneath its directory.
 - Lint and format configs: `.editorconfig`, `.swiftlint.yml`, `biome.json`,
   `biome.jsonc`, `.eslintrc*`, `eslint.config.*`, `.prettierrc*`,
   `rustfmt.toml`, `.rustfmt.toml`, `clippy.toml`, `pyproject.toml` (the
