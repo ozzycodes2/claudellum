@@ -9,6 +9,7 @@ of them. Run with:
 `unittest discover` does not work on this directory: it has no __init__.py, and
 Python refuses a start directory that is not importable.
 """
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -17,6 +18,14 @@ _SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
 
 SKILLS = ("write-handoff", "read-handoff", "recall-focus")
 ALL_SKILLS = SKILLS + ("start-session", "exit-session")
+
+# SHA-256 of private names the skills must not mention, so the list does not
+# publish them.
+_PRIVATE_NAME_DIGESTS = frozenset({
+    "6d42955ab8b67db024c856becc5b27ccc1dc998a858ae040d7ed0e7db462fc2a",
+    "96a4322e9765b575b65d996776877853bd62192aae28c443220e42af024c6531",
+    "b4daa258350543c622efd02f1f77b09b614a739fd38a27e236971fbd9c20afa1",
+})
 
 
 def _skill(name: str) -> tuple[dict, str]:
@@ -94,8 +103,9 @@ class CommonShape(unittest.TestCase):
         for name in SKILLS:
             with self.subTest(skill=name):
                 text = (_SKILLS_DIR / name / "SKILL.md").read_text().lower()
-                for word in ("machinify", "vlognow", "clasp"):
-                    self.assertNotIn(word, text)
+                for word in set(re.findall(r"[a-z0-9]+", text)):
+                    digest = hashlib.sha256(word.encode()).hexdigest()
+                    self.assertNotIn(digest, _PRIVATE_NAME_DIGESTS, word)
 
 
 class WriteHandoff(unittest.TestCase):

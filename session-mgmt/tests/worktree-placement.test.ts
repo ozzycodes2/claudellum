@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { isPlaced, misplacedWorktree, normalize, tokenize } from '../hooks/worktree-placement'
 
-const CWD = '/work/voice-connect'
+const CWD = '/work/storefront'
 
 test('worktrees under the repository .claude/worktrees/ pass', () => {
   const placed = [
@@ -34,15 +34,15 @@ test('a sibling of the repository is denied with the path it should use', () => 
 
 test('a relative sibling resolves against -C, then the session directory', () => {
   expect(misplacedWorktree('git -C /work/muxy worktree add ../muxy-wt', CWD)).toContain('/work/muxy-wt')
-  expect(misplacedWorktree('git worktree add ../voice-connect-wt-fix', CWD)).toContain('/work/voice-connect-wt-fix')
+  expect(misplacedWorktree('git worktree add ../storefront-wt-fix', CWD)).toContain('/work/storefront-wt-fix')
 })
 
 test('a worktree nested in another worktree is denied and pointed at the main checkout', () => {
-  const inside = '/work/voice-connect/.claude/worktrees/a'
+  const inside = '/work/storefront/.claude/worktrees/a'
   const reason = misplacedWorktree('git worktree add .claude/worktrees/b -b b', inside)
 
-  expect(reason).toContain('/work/voice-connect/.claude/worktrees/a/.claude/worktrees/b')
-  expect(reason).toContain('Use /work/voice-connect/.claude/worktrees/b')
+  expect(reason).toContain('/work/storefront/.claude/worktrees/a/.claude/worktrees/b')
+  expect(reason).toContain('Use /work/storefront/.claude/worktrees/b')
 })
 
 test('the worktrees directory itself, with no name, is denied', () => {
@@ -52,7 +52,7 @@ test('the worktrees directory itself, with no name, is denied', () => {
 test('cd earlier in the command moves the base', () => {
   expect(misplacedWorktree('cd /work/muxy && git worktree add .claude/worktrees/x', CWD)).toBeUndefined()
   expect(misplacedWorktree('cd /work/muxy && git worktree add ../x', CWD)).toContain('/work/x')
-  expect(misplacedWorktree('cd .. ; git worktree add voice-connect-2', CWD)).toContain('/work/voice-connect-2')
+  expect(misplacedWorktree('cd .. ; git worktree add storefront-2', CWD)).toContain('/work/storefront-2')
 })
 
 test('an unknown base judges the path as written', () => {

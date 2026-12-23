@@ -47,6 +47,6 @@ in the speaker notes. `scripts/check_deck.py` enforces the numbered rules.
 
 | Before | After |
 |---|---|
-| Eyebrow `CI PIPELINE`, `h2` "Wall-clock analysis of the voice-connect pipeline", `.sub` "We measured 40 runs over two weeks…", five bullets | Eyebrow `CI`, `h2` "Tests own 70% of build time", diagram: bar chart of stage durations, measurement method in notes |
+| Eyebrow `CI PIPELINE`, `h2` "Wall-clock analysis of the storefront pipeline", `.sub` "We measured 40 runs over two weeks…", five bullets | Eyebrow `CI`, `h2` "Tests own 70% of build time", diagram: bar chart of stage durations, measurement method in notes |
 | Three cards, each with an icon, a title, and two sentences | Icon trio: icon plus two to four words each; the sentences go to notes |
 | "Key takeaways" slide with four bullets | One statement slide per takeaway that matters; drop the rest |
